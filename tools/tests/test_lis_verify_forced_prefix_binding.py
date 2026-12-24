@@ -110,6 +110,29 @@ class ForcedPrefixBindingTestCase(unittest.TestCase):
             },
         )
 
+    def test_raw_policy_reproduction_is_rejected(self):
+        """A raw-greedy run is refused by its report and by its binding."""
+        by_report = changed(
+            self.reference_reproduction,
+            lambda raw: raw["report"].__setitem__(
+                "selection_policy", "raw_greedy"
+            ),
+        )
+        metadata = build_forced_prefix_metadata(
+            self.pass1, self.reference, role="reference",
+            selection_policy="raw_greedy",
+        )
+        by_binding = changed(
+            self.reference_reproduction,
+            lambda raw: raw.__setitem__("forced_prefix", metadata),
+        )
+        for name, report in (("report", by_report), ("binding", by_binding)):
+            with self.subTest(source=name):
+                with self.assertRaises(ForcedPrefixBindingError):
+                    validate_forced_prefix_reproduction(
+                        self.pass1, self.reference, report, role="reference",
+                    )
+
     def test_source_digest_count_and_wrong_side_tampering_are_rejected(self):
         mutations = (
             ("source_pass0_artifact_sha256", "sha256:" + "0" * 64),

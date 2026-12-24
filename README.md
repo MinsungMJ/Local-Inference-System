@@ -41,7 +41,9 @@ This is bounded digest-based diagnostic evidence. It does not prove tensor equal
   - Llama-family path: F32, F16, BF16
   - Qwen3 Dense path: BF16 only
 - HuggingFace BPE `tokenizer.json` subset, `LIS_VOCAB_V1`, and direct token IDs
-- Greedy decode only
+- Greedy decode only. By default LIS lowers the scores of tokens it has already
+  generated and never selects some chat-control tokens, so the output can differ
+  from plain greedy decoding. `--selection-policy raw_greedy` turns both off
 - Opt-in artifact and diagnostic outputs
 - LIS Inspect currently supports `run_report` JSON and optional perf stderr logs
 
@@ -198,7 +200,9 @@ All artifact and diagnostic surfaces are opt-in.
 | `--diagnostics` | Opt-in generation diagnostics to stderr |
 | `--perf` | Per-stage wall-clock timings and summary to stderr |
 | `--perf-per-token` | Implies `--perf`; adds per-decode-step latency lines |
+| `--selection-policy NAME` | How the next token is chosen: `lis_policy_modified_greedy_v1` (default) or `raw_greedy` |
 | `--forced-prefix "ID ..."` | Forced token IDs for diagnostic comparison |
+| `--forced-prefix-binding-json PATH` | Source binding for a forced prefix; required to combine `--forced-prefix` with `--report-json`, and its policy must match `--selection-policy` |
 | `--layer-checkpoints STEP` | Capture bounded layer checkpoint summaries at runtime checkpoint `STEP` (`0` = prefill) |
 
 ### Stderr Surfaces

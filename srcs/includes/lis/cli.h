@@ -18,6 +18,8 @@ typedef struct {
     size_t batch_size;
     size_t generation_limit;
     size_t thread_count;
+    /* A LIS_SELECTION_POLICY_* name; NULL selects the default policy. */
+    const char *selection_policy;
     int diagnostics_enabled;
     const char *forced_prefix_text;
     const char *forced_prefix_binding_json_path;

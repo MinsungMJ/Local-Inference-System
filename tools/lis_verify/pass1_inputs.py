@@ -22,6 +22,7 @@ from .pass1_model import (
     SelectedTokenEvidenceLevel,
     SelectedTokenSequence,
 )
+from .product_contract import uses_supported_selection_policy
 
 
 _SELECTED_ARRAY_PATHS = (
@@ -363,6 +364,8 @@ def _validate_digest_for_array(
 def extract_selected_token_sequence(
     raw: dict[str, Any], role: str
 ) -> SelectedTokenSequence:
+    if not uses_supported_selection_policy(raw):
+        raise UnsupportedRunReport(f"{role}: unsupported selection policy")
     array_locations = _collect_locations(raw, _SELECTED_ARRAY_PATHS)
     token_ids: Optional[tuple[int, ...]] = None
     source_locations: tuple[str, ...] = ()

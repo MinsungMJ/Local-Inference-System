@@ -74,7 +74,7 @@ There is no automatic clamping. No new RoPE variants, no YaRN, no llama3 rope, n
 
 **Supported:**
 - Platform: Local offline environments utilizing CPU execution.
-- Policy: Greedy decode algorithm selection.
+- Policy: greedy selection. The default `lis_policy_modified_greedy_v1` applies a fixed `1.2` repetition penalty and never selects structural chat tokens. `--selection-policy raw_greedy` selects the highest logit unchanged.
 - Stop condition: scalar or array `eos_token_id` from `config.json`.
 - Static batching for validation fixtures; batch 1 for the HuggingFace-local decoder forward paths.
 - Validation-target execution through `lis.validation_logits` fixtures.

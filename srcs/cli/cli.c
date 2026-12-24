@@ -15,6 +15,7 @@ static void lis_cli_print_usage(FILE *stream, const char *program)
             "       [--tokens PATH | --vocab PATH --prompt TEXT | "
             "--hf-tokenizer PATH --prompt TEXT]\n"
             "       [--threads N] [--diagnostics]\n"
+            "       [--selection-policy NAME]\n"
             "       [--forced-prefix \"ID ...\"]\n"
             "       [--forced-prefix-binding-json PATH]\n"
             "       [--layer-checkpoints STEP]\n"
@@ -32,11 +33,20 @@ static void lis_cli_print_usage(FILE *stream, const char *program)
             "  --batch N            Static batch size\n"
             "  --generate N         Limit token generation steps\n"
             "  --threads N          CPU thread count (default: 1)\n"
+            "  --selection-policy NAME  How each next token is chosen:\n"
+            "                         lis_policy_modified_greedy_v1 (default): not plain\n"
+            "                           greedy; applies a fixed 1.2 repetition penalty and\n"
+            "                           never selects non-stop control tokens\n"
+            "                         raw_greedy: the highest logit, unmodified\n"
             "  --diagnostics        Print opt-in generation diagnostics to stderr\n"
             "  --forced-prefix \"ID ...\"  Forced token IDs for diagnostics comparison\n"
             "  --forced-prefix-binding-json PATH  Source binding for a forced-prefix run report\n"
+            "                         (needs --forced-prefix and --report-json; must name the\n"
+            "                         policy selected for this run)\n"
             "  --layer-checkpoints STEP    Print layer checkpoint stats at STEP (0=prefill)\n"
             "  --intra-layer-checkpoints LAYER  Capture the fixed semantic intra-layer profile\n"
+            "                         (Llama only; needs --layer-checkpoints STEP > 0,\n"
+            "                         --layer-trace-json, and --batch 1)\n"
             "  --layer-trace-json PATH  Write a compact per-layer/per-stage trace artifact\n"
             "  --report-json PATH   Write a versioned machine-readable execution artifact\n"
             "  --report-md PATH   Write a bounded human-readable Markdown execution report\n"
@@ -198,6 +208,12 @@ static lis_status lis_cli_parse_options(int argc, char **argv,
 
             if (lis_cli_require_value(argc, argv, &index, &value) != LIS_STATUS_OK ||
                 lis_cli_parse_size(value, &options.thread_count) != LIS_STATUS_OK) {
+                return LIS_STATUS_INVALID_ARGUMENT;
+            }
+        } else if (strcmp(arg, "--selection-policy") == 0) {
+            if (lis_cli_require_value(argc, argv, &index,
+                                      &options.selection_policy) !=
+                LIS_STATUS_OK) {
                 return LIS_STATUS_INVALID_ARGUMENT;
             }
         } else if (strcmp(arg, "--diagnostics") == 0) {

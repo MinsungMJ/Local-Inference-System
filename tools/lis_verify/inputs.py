@@ -17,6 +17,7 @@ from typing import Optional
 
 from .build_profile import BuildCalibrationProfile, default_build_profile
 from .model import ComparisonMode, ModeBSubmode, OracleScope
+from .product_contract import uses_supported_selection_policy
 
 
 def _dig(obj, *paths):
@@ -92,6 +93,9 @@ class RunSide:
     repetition_penalty: Optional[float] = None
     structural_token_suppression: Optional[bool] = None
     decode_trace: Optional[DecodeTraceSummary] = None
+    # False when the run recorded a selection policy that Verify does not
+    # support. The build profile then says nothing about this run.
+    selection_policy_supported: bool = True
 
     @classmethod
     def from_run_report(
@@ -133,6 +137,7 @@ class RunSide:
             precision_path=precision_path,
             kv_storage_dtype=kv_dtype,
             decode_trace=decode_trace,
+            selection_policy_supported=uses_supported_selection_policy(raw),
         )
 
 

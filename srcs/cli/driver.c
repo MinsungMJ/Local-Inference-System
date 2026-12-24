@@ -27,7 +27,17 @@
 #include "lis_test_controls.h"
 #endif
 
-static const float LIS_CLI_REPETITION_PENALTY = 1.2f;
+typedef struct {
+    const char *name;
+    float repetition_penalty;
+    int suppress_control_tokens;
+} lis_cli_selection_policy;
+
+/* The first entry is the default. */
+static const lis_cli_selection_policy LIS_CLI_SELECTION_POLICIES[] = {
+    { LIS_SELECTION_POLICY_MODIFIED_GREEDY, 1.2f, 1 },
+    { LIS_SELECTION_POLICY_RAW_GREEDY, 1.0f, 0 }
+};
 
 /*
  * Fixed top-k candidate count for extended token-selection diagnostics.
@@ -1334,10 +1344,12 @@ static int lis_cli_token_is_structural_stop(const lis_model_config *config,
            lis_cli_token_text_equals(tok, token_id, "<|eom_id|>");
 }
 
-static int lis_cli_token_is_suppressed_control(const lis_tokenizer *tok,
-                                               size_t token_id)
+static int lis_cli_token_is_suppressed_control(
+    const lis_cli_selection_policy *policy,
+    const lis_tokenizer *tok,
+    size_t token_id)
 {
-    if (tok == NULL) {
+    if (!policy->suppress_control_tokens || tok == NULL) {
         return 0;
     }
     return lis_cli_token_text_equals(tok, token_id, "<|begin_of_text|>") ||
@@ -1350,12 +1362,16 @@ static int lis_cli_token_is_suppressed_control(const lis_tokenizer *tok,
            lis_cli_token_text_has_reserved_prefix(tok, token_id);
 }
 
-static int lis_cli_token_was_generated(const size_t *generated_tokens,
-                                       size_t generated_count,
-                                       size_t token_id)
+static int lis_cli_token_is_penalized(const lis_cli_selection_policy *policy,
+                                      const size_t *generated_tokens,
+                                      size_t generated_count,
+                                      size_t token_id)
 {
     size_t index;
 
+    if (policy->repetition_penalty == 1.0f) {
+        return 0;
+    }
     for (index = 0; index < generated_count; ++index) {
         if (generated_tokens[index] == token_id) {
             return 1;
@@ -1364,20 +1380,22 @@ static int lis_cli_token_was_generated(const size_t *generated_tokens,
     return 0;
 }
 
-static float lis_cli_apply_repetition_penalty(float logit,
-                                              const size_t *generated_tokens,
-                                              size_t generated_count,
-                                              size_t token_id)
+static float lis_cli_apply_repetition_penalty(
+    const lis_cli_selection_policy *policy,
+    float logit,
+    const size_t *generated_tokens,
+    size_t generated_count,
+    size_t token_id)
 {
-    if (!lis_cli_token_was_generated(generated_tokens, generated_count,
-                                     token_id)) {
+    if (!lis_cli_token_is_penalized(policy, generated_tokens, generated_count,
+                                    token_id)) {
         return logit;
     }
     if (logit > 0.0f) {
-        return logit / LIS_CLI_REPETITION_PENALTY;
+        return logit / policy->repetition_penalty;
     }
     if (logit < 0.0f) {
-        return logit * LIS_CLI_REPETITION_PENALTY;
+        return logit * policy->repetition_penalty;
     }
     return logit;
 }
@@ -1388,6 +1406,7 @@ static float lis_cli_apply_repetition_penalty(float logit,
  * The selected token is marked in the result.
  */
 static void lis_cli_extract_topk_candidates(
+    const lis_cli_selection_policy *policy,
     const float *logits,
     size_t vocab_size,
     const lis_tokenizer *tok,
@@ -1413,7 +1432,7 @@ static void lis_cli_extract_topk_candidates(
     for (index = 0; index < vocab_size; ++index) {
         const float raw = logits[index];
         const int suppressed =
-            tok != NULL && lis_cli_token_is_suppressed_control(tok, index);
+            lis_cli_token_is_suppressed_control(policy, tok, index);
         float adjusted;
         lis_cli_topk_candidate candidate;
         size_t insert_pos;
@@ -1423,7 +1442,7 @@ static void lis_cli_extract_topk_candidates(
             adjusted = -INFINITY;
         } else {
             adjusted = lis_cli_apply_repetition_penalty(
-                raw, generated_tokens, generated_count, index);
+                policy, raw, generated_tokens, generated_count, index);
         }
 
         /* Insert into sorted top-k if this candidate qualifies. */
@@ -1459,6 +1478,7 @@ static void lis_cli_extract_topk_candidates(
 }
 
 static lis_status lis_cli_select_generation_token(
+    const lis_cli_selection_policy *policy,
     const float *logits,
     size_t vocab_size,
     const lis_model_config *config,
@@ -1484,8 +1504,8 @@ static lis_status lis_cli_select_generation_token(
     int have_suppressed_best = 0;
     int have_runner_up = 0;
 
-    if (logits == NULL || config == NULL || out_token_id == NULL ||
-        out_should_stop == NULL || vocab_size == 0) {
+    if (policy == NULL || logits == NULL || config == NULL ||
+        out_token_id == NULL || out_should_stop == NULL || vocab_size == 0) {
         return LIS_STATUS_INVALID_ARGUMENT;
     }
     if (generated_tokens == NULL && generated_count > 0) {
@@ -1497,12 +1517,12 @@ static lis_status lis_cli_select_generation_token(
 
     for (index = 0; index < vocab_size; ++index) {
         const int suppressed =
-            tok != NULL && lis_cli_token_is_suppressed_control(tok, index);
+            lis_cli_token_is_suppressed_control(policy, tok, index);
         const int penalized =
-            lis_cli_token_was_generated(generated_tokens, generated_count,
-                                        index);
+            lis_cli_token_is_penalized(policy, generated_tokens,
+                                       generated_count, index);
         const float score = lis_cli_apply_repetition_penalty(
-            logits[index], generated_tokens, generated_count, index);
+            policy, logits[index], generated_tokens, generated_count, index);
 
         if (suppressed) {
             ++suppressed_count;
@@ -1550,8 +1570,8 @@ static lis_status lis_cli_select_generation_token(
         out_selection->repetition_penalty_changed_selection =
             have_raw_best && raw_best != best;
         out_selection->selected_token_penalized =
-            lis_cli_token_was_generated(generated_tokens, generated_count,
-                                        best);
+            lis_cli_token_is_penalized(policy, generated_tokens,
+                                       generated_count, best);
         out_selection->raw_score_selected =
             have_raw_best && best < vocab_size ? logits[best] : 0.0f;
         out_selection->adjusted_score_selected = best_score;
@@ -1798,6 +1818,8 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
                                                  lis_tensor_view projection,
                                                  size_t generation_limit,
                                                  const lis_tokenizer *tok,
+                                                 const lis_cli_selection_policy
+                                                     *policy,
                                                  int diagnostics_enabled,
                                                  lis_cli_execution_record *record,
                                                  lis_trace_record *trace_record)
@@ -1844,7 +1866,7 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
             break;
         }
         status = lis_cli_select_generation_token(
-            logits, vocab_size, &runtime->metadata.config, tok,
+            policy, logits, vocab_size, &runtime->metadata.config, tok,
             generated_tokens, generated_count, &token_id, &should_stop,
             &selection);
         if (status != LIS_STATUS_OK) {
@@ -1861,7 +1883,7 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
             }
         }
         if (diagnostics_enabled || trace_record != NULL) {
-            lis_cli_extract_topk_candidates(logits, vocab_size, tok,
+            lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
                                             generated_tokens, generated_count,
                                             token_id, &topk);
         }
@@ -1952,6 +1974,8 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
                                                const lis_token_id_batch *batch,
                                                size_t generation_limit,
                                                const lis_tokenizer *tok,
+                                               const lis_cli_selection_policy
+                                                   *policy,
                                                int diagnostics_enabled,
                                                lis_perf_report *perf,
                                                lis_cli_execution_record *record,
@@ -2018,7 +2042,7 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
         uint64_t decode_elapsed_ns = 0;
 
         status = lis_cli_select_generation_token(
-            logits, vocab_size, &runtime->metadata.config, tok,
+            policy, logits, vocab_size, &runtime->metadata.config, tok,
             generated_tokens, generated_count, &token_id, &should_stop,
             &selection);
         if (status != LIS_STATUS_OK) {
@@ -2035,7 +2059,7 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
             }
         }
         if (diagnostics_enabled || trace_record != NULL) {
-            lis_cli_extract_topk_candidates(logits, vocab_size, tok,
+            lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
                                             generated_tokens, generated_count,
                                             token_id, &topk);
         }
@@ -2283,6 +2307,7 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
     const size_t *prefix_ids,
     size_t prefix_count,
     const lis_tokenizer *tok,
+    const lis_cli_selection_policy *policy,
     lis_perf_report *perf,
     int diagnostics_enabled,
     lis_cli_execution_record *record)
@@ -2365,7 +2390,7 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
 
     /* Score the next token after the forced prefix. */
     status = lis_cli_select_generation_token(
-        logits, vocab_size, &runtime->metadata.config, tok,
+        policy, logits, vocab_size, &runtime->metadata.config, tok,
         prefix_ids, prefix_count, &token_id, &should_stop, &selection);
     if (status != LIS_STATUS_OK) {
         free(logits);
@@ -2391,7 +2416,7 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
     if (diagnostics_enabled) {
         lis_cli_generation_stop_reason reason = LIS_CLI_STOP_NONE;
 
-        lis_cli_extract_topk_candidates(logits, vocab_size, tok,
+        lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
                                         prefix_ids, prefix_count,
                                         token_id, &topk);
         fprintf(stderr,
@@ -2418,8 +2443,27 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
     return LIS_STATUS_OK;
 }
 
+static const lis_cli_selection_policy *lis_cli_find_selection_policy(
+    const char *name)
+{
+    size_t index;
+
+    if (name == NULL) {
+        return &LIS_CLI_SELECTION_POLICIES[0];
+    }
+    for (index = 0; index < sizeof(LIS_CLI_SELECTION_POLICIES) /
+                                sizeof(LIS_CLI_SELECTION_POLICIES[0]);
+         ++index) {
+        if (strcmp(LIS_CLI_SELECTION_POLICIES[index].name, name) == 0) {
+            return &LIS_CLI_SELECTION_POLICIES[index];
+        }
+    }
+    return NULL;
+}
+
 lis_status lis_cli_run_inference(const lis_cli_options *options)
 {
+    const lis_cli_selection_policy *policy = NULL;
     lis_model_source source = { 0 };
     lis_loaded_model model = { 0 };
     lis_model_metadata metadata = { 0 };
@@ -2460,6 +2504,14 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
     }
     if (options->token_path == NULL && options->vocab_path == NULL &&
         options->hf_tokenizer_path == NULL) {
+        return LIS_STATUS_INVALID_ARGUMENT;
+    }
+    policy = lis_cli_find_selection_policy(options->selection_policy);
+    if (policy == NULL) {
+        fprintf(stderr,
+                "lis: user-input error: unknown --selection-policy; use "
+                LIS_SELECTION_POLICY_RAW_GREEDY " or "
+                LIS_SELECTION_POLICY_MODIFIED_GREEDY "\n");
         return LIS_STATUS_INVALID_ARGUMENT;
     }
     if (options->layer_trace_json_path != NULL &&
@@ -2531,7 +2583,7 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
                 strcmp(forced_prefix_report.token_ids_sha256,
                        actual_prefix_sha256) != 0 ||
                 strcmp(forced_prefix_report.selection_policy,
-                       LIS_SELECTION_POLICY_MODIFIED_GREEDY) != 0) {
+                       policy->name) != 0) {
                 fprintf(stderr,
                         "lis: user-input error: forced-prefix binding "
                         "does not match the applied prefix or runtime policy\n");
@@ -2984,13 +3036,14 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
         status = lis_cli_run_forced_prefix_diagnostics(
             &runtime, &model, &batch, forced_prefix_ids,
             forced_prefix_count,
-            has_tokenizer ? &tokenizer : NULL, &perf,
+            has_tokenizer ? &tokenizer : NULL, policy, &perf,
             options->diagnostics_enabled,
             forced_prefix_report.valid ? &execution_record : NULL);
     } else if (use_hf_forward) {
         status = lis_cli_emit_decoder_tokens(&runtime, &model, &batch,
                                               options->generation_limit,
                                               has_tokenizer ? &tokenizer : NULL,
+                                              policy,
                                               options->diagnostics_enabled,
                                               &perf,
                                               artifact_requested ?
@@ -3002,7 +3055,7 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
         if (status == LIS_STATUS_OK) {
             status = lis_cli_emit_generated_tokens(
                 &runtime, projection, options->generation_limit,
-                has_tokenizer ? &tokenizer : NULL,
+                has_tokenizer ? &tokenizer : NULL, policy,
                 options->diagnostics_enabled,
                 artifact_requested ? &execution_record : NULL,
                 trace_record);
@@ -3039,6 +3092,15 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
         }
     }
 
+    /* Finish all workers before publishing a successful run. The report
+     * still needs the runtime metadata and KV accounting below. */
+    status = lis_thread_pool_destroy(&runtime.pool);
+    if (status != LIS_STATUS_OK) {
+        fprintf(stderr, "lis: runtime error: worker shutdown failed: %s\n",
+                lis_status_name(status));
+        execution_record.stop_reason = LIS_CLI_STOP_RUNTIME_ERROR;
+        goto out;
+    }
     if (perf.enabled) {
         size_t prompt_tokens_total = 0;
         size_t generated_tokens_total = 0;

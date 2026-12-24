@@ -3234,7 +3234,7 @@ static int write_forced_binding_variant(
         "\"target_generated_token_step\":%zu,"
         "\"runtime_checkpoint_step\":%zu,"
         "\"prompt_token_count\":1,\"context_position\":%zu,"
-        "\"selection_policy\":\"lis_policy_modified_greedy_v1\","
+        "\"selection_policy\":\"%s\","
         "\"selection_policy_sha256\":\"%s\","
         "\"source_pass0_artifact_sha256\":"
         "\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\","
@@ -3244,7 +3244,11 @@ static int write_forced_binding_variant(
         "\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\""
         "%s%s}",
         applied ? "true" : "false", token_count, token_count, target_step,
-        runtime_step, context_position, policy_sha256, localization,
+        runtime_step, context_position,
+        strcmp(policy_sha256, LIS_SELECTION_POLICY_RAW_GREEDY_SHA256) == 0
+            ? LIS_SELECTION_POLICY_RAW_GREEDY
+            : LIS_SELECTION_POLICY_MODIFIED_GREEDY,
+        policy_sha256, localization,
         suffix != NULL ? suffix : "");
 
     if (written < 0 || (size_t)written >= sizeof(json)) {
@@ -4974,6 +4978,7 @@ static void test_cli_kv_cache_flag_absent_from_help(void)
 #include "test_cli_pass3_producer.c"
 #include "test_cli_intra_layer.c"
 #include "test_cli_pass4_integration.c"
+#include "test_cli_selection_policy.c"
 
 int main(void)
 {
@@ -5112,6 +5117,8 @@ int main(void)
     test_cli_pass3_producer_contract();
 
     test_cli_pass4_real_artifact_integration();
+
+    test_cli_selection_policy();
 
     if (g_failures != 0) {
         fprintf(stderr, "%d CLI test failure(s)\n", g_failures);

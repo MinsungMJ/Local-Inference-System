@@ -158,6 +158,39 @@ class TestDecodePolicy(unittest.TestCase):
         self.assertEqual(art.verdict_strength_limit, VerdictStrengthLimit.NO_COMPARISON)
         self.assertIn(C.INCOMPATIBLE_DECODE_POLICY, art.blocking_reasons)
 
+    def test_recorded_policy_must_be_the_supported_one(self):
+        """The build profile must not speak for a run that chose otherwise."""
+        def report(policy):
+            body = {} if policy is None else {"selection_policy": policy}
+            return {
+                "manifest": {
+                    "model": {"family": "llama3_decoder"},
+                    "config": {"fingerprint": "fnv1a64:cfg1"},
+                },
+                "report": body,
+            }
+
+        old, default = None, "lis_policy_modified_greedy_v1"
+        raw, unknown = "raw_greedy", "sampling"
+        for left, right, blocked in (
+            (old, old, False), (old, default, False),
+            (default, default, False), (raw, default, True),
+            (old, raw, True), (raw, raw, True), (unknown, unknown, True),
+        ):
+            with self.subTest(reference=left, candidate=right):
+                art = run(
+                    RunSide.from_run_report(report(left), "reference"),
+                    RunSide.from_run_report(report(right), "candidate"),
+                )
+                self.assertEqual(
+                    C.INCOMPATIBLE_DECODE_POLICY in art.blocking_reasons,
+                    blocked,
+                )
+                self.assertEqual(
+                    art.pass0_verdict == Pass0Verdict.COMPARISON_BLOCKED,
+                    blocked,
+                )
+
 
 class TestTokenizer(unittest.TestCase):
     def test_5_text_prompt_boundary_downgrade(self):

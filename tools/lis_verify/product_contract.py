@@ -934,6 +934,18 @@ def canonical_json_bytes(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def uses_supported_selection_policy(run_report: Any) -> bool:
+    """Whether a run report was made with the only policy Verify supports.
+
+    Reports written before ``report.selection_policy`` existed could only use
+    that policy, so an absent field is accepted.
+    """
+    body = run_report.get("report") if isinstance(run_report, dict) else None
+    if not isinstance(body, dict) or "selection_policy" not in body:
+        return True
+    return body["selection_policy"] == "lis_policy_modified_greedy_v1"
+
+
 def selection_policy_sha256(name: str) -> str:
     try:
         profile = SELECTION_POLICY_PROFILES[name]

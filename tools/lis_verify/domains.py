@@ -47,7 +47,11 @@ def calibrate_decode_policy(ref: RunSide, cand: RunSide, profile: BuildCalibrati
 
     r_pen, r_en, r_supp = _resolve_policy(ref, profile)
     c_pen, c_en, c_supp = _resolve_policy(cand, profile)
-    policies_match = (r_pen == c_pen and r_en == c_en and r_supp == c_supp)
+    policies_match = (
+        (r_pen == c_pen and r_en == c_en and r_supp == c_supp)
+        and ref.selection_policy_supported
+        and cand.selection_policy_supported
+    )
 
     penalty, enabled, suppression = r_pen, r_en, r_supp
     non_neutral = enabled and penalty != 1.0
@@ -67,7 +71,7 @@ def calibrate_decode_policy(ref: RunSide, cand: RunSide, profile: BuildCalibrati
     )
 
     if not policies_match:
-        # Rule 3: different decode policies block comparison.
+        # Rule 3: different or unsupported decode policies block comparison.
         codes.append(C.INCOMPATIBLE_DECODE_POLICY)
         return identity, False, codes, warnings
 

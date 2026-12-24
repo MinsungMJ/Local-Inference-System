@@ -179,12 +179,18 @@ RMSNorm scale, SwiGLU) partition their iteration space across worker threads.
 The forward pass structure is unchanged; parallelism is applied within each
 operation.
 
-The existing user-facing generation path includes only a minimal repetition
-penalty. Tokens already emitted during the current generation receive a fixed
+The default selection policy, `lis_policy_modified_greedy_v1`, includes only a
+minimal repetition penalty and the exclusion of structural chat tokens. Tokens already emitted during the current generation receive a fixed
 `1.2` penalty during greedy selection. Positive logits for repeated tokens are
 divided by `1.2`; negative logits are multiplied by `1.2`; zero logits are
 unchanged. This does not add top-k, top-p, temperature, beam search,
 speculative decoding, or a broad decode-policy subsystem.
+
+`--selection-policy raw_greedy` turns off both the penalty and the exclusion, so
+each step selects the highest logit, and the lowest ID on a tie. Stop tokens
+still stop. The driver holds the two policies in one table, every selection path
+receives the chosen entry, and the run report records its name. An unknown name
+is rejected.
 
 The decode policy remains greedy. `--diagnostics` output is written to stderr
 and is limited to reporting selected token ID, selected token text when

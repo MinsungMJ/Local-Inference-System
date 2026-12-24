@@ -518,6 +518,14 @@ lis_status lis_artifact_fingerprint_token_ids(const size_t *ids,
     return LIS_STATUS_OK;
 }
 
+static const char *lis_artifact_selection_policy_name(
+    const lis_cli_options *options)
+{
+    return options->selection_policy != NULL
+               ? options->selection_policy
+               : LIS_SELECTION_POLICY_MODIFIED_GREEDY;
+}
+
 lis_status lis_artifact_fingerprint_runtime(
     const lis_cli_options *options,
     lis_model_format model_format,
@@ -527,9 +535,14 @@ lis_status lis_artifact_fingerprint_runtime(
     lis_artifact_fingerprint *out)
 {
     uint64_t digest = lis_artifact_hash_init();
+    const char *policy_text = "repetition_penalty=1.2";
 
     if (options == NULL || backend_name == NULL || out == NULL) {
         return LIS_STATUS_INVALID_ARGUMENT;
+    }
+    if (strcmp(lis_artifact_selection_policy_name(options),
+               LIS_SELECTION_POLICY_MODIFIED_GREEDY) != 0) {
+        policy_text = lis_artifact_selection_policy_name(options);
     }
     memset(out, 0, sizeof(*out));
     lis_artifact_hash_cstr(&digest,
@@ -560,13 +573,14 @@ lis_status lis_artifact_fingerprint_runtime(
     lis_artifact_hash_u64_le(&digest,
                              (uint64_t)(options->forced_prefix_text != NULL));
     /*
-     * Generation semantics depend on the fixed repetition penalty. Hash the literal
-     * string instead of a binary float encoding.
+     * Generation semantics depend on the selection policy. The default policy
+     * keeps the text that reports hashed before the policy could be chosen, so
+     * their fingerprints still match.
      */
-    lis_artifact_hash_cstr(&digest, "repetition_penalty=1.2");
+    lis_artifact_hash_cstr(&digest, policy_text);
     {
         size_t sz = 0;
-        /* Four strings, ten numeric/boolean fields, and the repetition-penalty
+        /* Four strings, ten numeric/boolean fields, and the selection-policy
          * string form the legacy stream. The three intra-layer values are
          * appended only for the enabled semantic profile. */
         sz += strlen(lis_artifact_model_format_name(model_format)) + 1;
@@ -578,7 +592,7 @@ lis_status lis_artifact_fingerprint_runtime(
             sz += sizeof(uint64_t) * 2U;
             sz += strlen(LIS_INTRA_LAYER_DIAGNOSTIC_CAPTURE_PROFILE) + 1U;
         }
-        sz += strlen("repetition_penalty=1.2") + 1;
+        sz += strlen(policy_text) + 1;
         out->digest = digest;
         out->size_bytes = sz;
         out->valid = 1;
@@ -800,6 +814,8 @@ lis_status lis_artifact_write_run_report_md(
     fprintf(fp, "- Generation limit: %zu\n",
             report->options->generation_limit);
     fprintf(fp, "- Thread count: %zu\n", report->options->thread_count);
+    fprintf(fp, "- Selection policy: `%s`\n",
+            lis_artifact_selection_policy_name(report->options));
     fprintf(fp, "- Diagnostics: %s\n",
             report->options->diagnostics_enabled ? "enabled" : "disabled");
     fprintf(fp, "- Perf: %s\n",
@@ -1025,6 +1041,9 @@ lis_status lis_artifact_write_run_report(
     fputc(']', fp);
     lis_artifact_write_perf_object(fp, report);
     lis_artifact_write_kv_cache_object(fp, &report->kv_cache);
+    fputs(",\"selection_policy\":", fp);
+    lis_artifact_write_json_string(
+        fp, lis_artifact_selection_policy_name(report->options));
     fputs("}}", fp);
 
     if (fclose(fp) != 0) {

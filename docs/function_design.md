@@ -280,7 +280,7 @@ with the `kv=<dtype>` component of `manifest.runtime.precision_path`.
   dispatch in matvec, attention, plain RoPE, RMSNorm, and SwiGLU operations.
 - Add only a minimal repetition penalty for supported user-facing generation
   without introducing top-k, top-p, temperature, beam search, speculative
-  decoding, or a broad decode-policy subsystem. The CLI generation loop tracks
+  decoding, or a broad decode-policy subsystem. By default the CLI generation loop tracks
   tokens emitted during the current generation and applies a fixed `1.2`
   penalty to repeated candidates before greedy selection.
 - Expose minimal opt-in diagnostics for the existing greedy path: selected
@@ -375,6 +375,9 @@ with the `kv=<dtype>` component of `manifest.runtime.precision_path`.
 - Minimal repetition penalty for existing user-facing generation.
 - No batch-size expansion, new sampling framework, or broad decode-policy redesign.
 - Focused tests and documentation for repetition-control behavior.
+- `--selection-policy raw_greedy` disables the penalty and structural-token
+  exclusion. `lis_cli_selection_policy` holds the name, the penalty, and the
+  exclusion switch; the first table entry is the default.
 
 **Prompt Construction and Minimal Diagnostics:**
 

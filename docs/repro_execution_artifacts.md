@@ -28,6 +28,9 @@ Each run report contains:
   - `selected_token_ids` and digest
   - `emitted_token_ids` and digest
   - deterministic KV cache accounting under `report.kv_cache`
+  - `selection_policy`: `lis_policy_modified_greedy_v1` (default) or
+    `raw_greedy`. Reports without this field come from builds that had only the
+    default policy. The runtime fingerprint also differs between the two
   - optional bounded perf summary when `--perf` is enabled, emitted under
     `report.perf`
 

@@ -31,7 +31,11 @@ from lis_verify import (
     runtime_checkpoint_step_for_generated,
     serialize_pass1,
 )
-from lis_verify.pass1_inputs import MalformedRunReport
+from lis_verify.pass1_inputs import (
+    MalformedRunReport,
+    UnsupportedRunReport,
+    extract_selected_token_sequence,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -259,6 +263,28 @@ class TestLocalizationAlgorithm(unittest.TestCase):
 
 
 class TestPass1Behavior(unittest.TestCase):
+    def test_unsupported_selection_policy_is_not_compared(self):
+        reference = load("run_reference_base.json")
+        candidate = load("run_candidate_equal.json")
+        default = "lis_policy_modified_greedy_v1"
+        for left, right, blocked in (
+            (default, default, False), ("raw_greedy", default, True),
+            ("raw_greedy", "raw_greedy", True), (None, None, True),
+        ):
+            with self.subTest(reference=left, candidate=right):
+                result = run_pair(
+                    with_report_changes(reference, selection_policy=left),
+                    with_report_changes(candidate, selection_policy=right),
+                )
+                self.assertEqual(
+                    result.status == Pass1Status.COMPARISON_BLOCKED_BY_PASS0,
+                    blocked,
+                )
+        # Token extraction refuses on its own, whatever Pass 0 decided.
+        report = with_report_changes(reference, selection_policy="raw_greedy")
+        with self.assertRaises(UnsupportedRunReport):
+            extract_selected_token_sequence(report.materialize(), "reference")
+
     def setUp(self):
         self.reference = load("run_reference_base.json")
 

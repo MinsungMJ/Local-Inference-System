@@ -25,13 +25,17 @@ runs no model, reads no tensors, and emits no divergence verdict.
 
 ### Why it is needed (F1/F3)
 
-Three properties of the current LIS build make naïve comparison unsafe; Pass 0
+Three properties of LIS builds make naïve comparison unsafe; Pass 0
 encodes them as machine-readable calibration facts:
 
-- **F1 — always-on repetition penalty.** `srcs/cli/driver.c` hard-codes
-  `LIS_CLI_REPETITION_PENALTY = 1.2f`, applied every decode step with no flag to
-  disable it. Structural token suppression is likewise always on. LIS "greedy"
-  is really *policy-modified greedy*.
+- **F1 — default repetition penalty.** The default policy,
+  `lis_policy_modified_greedy_v1`, applies a fixed `1.2` penalty and structural
+  token suppression at every decode step, so LIS "greedy" is really
+  *policy-modified greedy*. A run can choose `--selection-policy raw_greedy`
+  instead and records the name in `report.selection_policy`. LIS Verify supports
+  the default policy only: a run that records any other name is blocked with
+  `incompatible_decode_policy`, even when both sides agree. A run without the
+  field is read as the default.
 - **F3 — `rms_norm_eps` not runtime-bound on the Llama path.** `lis_rms_norm`
   has no eps parameter and the reference kernel hard-codes `1.0e-5f`; only Qwen3
   binds `config.rms_norm_eps`.
@@ -39,8 +43,8 @@ encodes them as machine-readable calibration facts:
   nearest-even, and FMA/reduction order are backend-defined.
 
 These facts live in the build calibration profile
-(`tools/test_fixtures/calibration/lis_build_profile.json`), because none of them
-are recoverable from a `run_report` artifact.
+(`tools/test_fixtures/calibration/lis_build_profile.json`), because
+only the selection policy is recoverable from a `run_report` artifact.
 
 ## Outputs
 

@@ -16,6 +16,7 @@ from .pass1_inputs import (
     extract_selected_token_sequence,
 )
 from .pass1_model import Pass1Result, RunReportIdentity
+from .product_contract import uses_supported_selection_policy
 
 
 class Pass2InputError(ValueError):
@@ -111,6 +112,9 @@ def extract_run_evidence(
         )
     if str(body.get("execution_status", "")).lower() != "ok":
         raise Pass2InputError(f"{role}: execution_status must be ok")
+
+    if not uses_supported_selection_policy(raw):
+        raise Pass2InputError(f"{role}: unsupported selection policy")
 
     binary = manifest.get("binary")
     runtime = manifest.get("runtime")
