@@ -465,7 +465,8 @@ with the `kv=<dtype>` component of `manifest.runtime.precision_path`.
 - Expose a monotonic nanosecond clock wrapper over `clock_gettime(CLOCK_MONOTONIC)`.
 - Own a flat report struct that tracks a fixed set of seven stages and an optional per-step sample buffer, with caller-managed lifetime.
 - Offer `begin`/`end` scoping and an `accumulate` convenience for already-captured interval endpoints.
-- Emit stage, optional per-step, and summary lines to stderr in the stable `lis: perf-*` grammar when enabled; no-op when disabled.
+- Emit stage, optional per-step, summary, and cost lines to stderr in the stable `lis: perf-*` grammar when enabled; no-op when disabled.
+- Time work outside the stages with `lis_perf_cost_start` and `lis_perf_cost_add`, which do not read the clock when disabled.
 
 **Key Symbols:**
 

@@ -37,6 +37,21 @@ static const char *lis_perf_stage_name(lis_perf_stage_id stage)
     }
 }
 
+const char *lis_perf_cost_name(lis_perf_cost_id cost)
+{
+    switch (cost) {
+    case LIS_PERF_COST_TOKEN_SELECT:
+        return "token_select";
+    case LIS_PERF_COST_TOPK_SCAN:
+        return "topk_scan";
+    case LIS_PERF_COST_IDENTITY:
+        return "identity";
+    case LIS_PERF_COST_COUNT:
+    default:
+        return "unknown";
+    }
+}
+
 uint64_t lis_perf_now_ns(void)
 {
     struct timespec ts;
@@ -101,6 +116,29 @@ void lis_perf_stage_accumulate(lis_perf_report *report,
     }
     report->stage_ns[stage] += ns;
     report->stage_tokens[stage] += tokens;
+}
+
+uint64_t lis_perf_cost_start(const lis_perf_report *report)
+{
+    return report != NULL && report->enabled ? lis_perf_now_ns() : 0;
+}
+
+void lis_perf_cost_add(lis_perf_report *report,
+                       lis_perf_cost_id cost,
+                       uint64_t start_ns,
+                       uint64_t count)
+{
+    uint64_t now;
+
+    if (report == NULL || !report->enabled ||
+        (int)cost < 0 || cost >= LIS_PERF_COST_COUNT) {
+        return;
+    }
+    now = lis_perf_now_ns();
+    if (now >= start_ns) {
+        report->cost_ns[cost] += now - start_ns;
+    }
+    report->cost_count[cost] += count;
 }
 
 void lis_perf_emit_per_token(const lis_perf_report *report,
@@ -191,4 +229,27 @@ void lis_perf_report_emit(const lis_perf_report *report,
             itl_ms,
             tps_steady,
             tps_end_to_end);
+}
+
+void lis_perf_costs_emit(const lis_perf_report *report, FILE *stream)
+{
+    size_t i;
+
+    if (report == NULL || !report->enabled || stream == NULL) {
+        return;
+    }
+    for (i = 0; i < LIS_PERF_COST_COUNT; ++i) {
+        fprintf(stream,
+                "lis: perf-cost tag=%s name=%s ns=%" PRIu64
+                " ms=%.3f count=%" PRIu64,
+                report->tag,
+                lis_perf_cost_name((lis_perf_cost_id)i),
+                report->cost_ns[i],
+                lis_perf_ns_to_ms(report->cost_ns[i]),
+                report->cost_count[i]);
+        if (i == LIS_PERF_COST_IDENTITY) {
+            fprintf(stream, " bytes=%" PRIu64, report->identity_bytes);
+        }
+        fputc('\n', stream);
+    }
 }

@@ -210,6 +210,7 @@ All artifact and diagnostic surfaces are opt-in.
 ### Stderr Surfaces
 
 - `lis: perf-stage` / `lis: perf-summary` / `lis: perf-per-token` — performance instrumentation
+- `lis: perf-cost` — time spent on token selection and artifact fingerprints
 - `lis: generation-diagnostic*` — token-selection diagnostics
 - `lis: precision path=` — resolved precision path summary
 - `lis: kv-cache:` — KV cache diagnostics

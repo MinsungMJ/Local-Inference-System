@@ -376,6 +376,21 @@ static void lis_artifact_write_perf_object(FILE *fp,
                 (double)perf->stage_ns[index] / 1.0e6,
                 perf->stage_tokens[index]);
     }
+    fputs("},\"costs\":{", fp);
+    for (index = 0; index < LIS_PERF_COST_COUNT; ++index) {
+        fprintf(fp,
+                "%s\"%s\":{\"ns\":%" PRIu64 ",\"ms\":%.3f,\"count\":%"
+                PRIu64,
+                index > 0U ? "," : "",
+                lis_perf_cost_name((lis_perf_cost_id)index),
+                perf->cost_ns[index],
+                (double)perf->cost_ns[index] / 1.0e6,
+                perf->cost_count[index]);
+        if (index == LIS_PERF_COST_IDENTITY) {
+            fprintf(fp, ",\"bytes\":%" PRIu64, perf->identity_bytes);
+        }
+        fputc('}', fp);
+    }
     fputs("}}", fp);
 }
 
@@ -688,6 +703,16 @@ static void lis_artifact_write_perf_md(FILE *fp,
                 stage_names[index],
                 (double)perf->stage_ns[index] / 1.0e6,
                 perf->stage_tokens[index]);
+    }
+
+    fprintf(fp, "\n### Costs Outside the Stages\n\n");
+    fprintf(fp, "| Cost | ms | Count |\n");
+    fprintf(fp, "|---|---|---|\n");
+    for (index = 0; index < LIS_PERF_COST_COUNT; ++index) {
+        fprintf(fp, "| %s | %.3f | %" PRIu64 " |\n",
+                lis_perf_cost_name((lis_perf_cost_id)index),
+                (double)perf->cost_ns[index] / 1.0e6,
+                perf->cost_count[index]);
     }
 }
 

@@ -262,10 +262,167 @@ static void test_token_set_limits(void)
     lis_cli_token_set_destroy(&set);
 }
 
+/* ===== Performance arithmetic with fixed times ===== */
+
+static void read_stream(FILE *fp, char *out, size_t size)
+{
+    size_t got;
+
+    rewind(fp);
+    got = fread(out, 1, size - 1U, fp);
+    out[got] = '\0';
+    fclose(fp);
+}
+
+static void set_fixed_times(lis_perf_report *perf, uint64_t decodes)
+{
+    size_t index;
+
+    lis_perf_report_init(perf, 1, 0, "t");
+    for (index = 0; index < LIS_PERF_STAGE_COUNT; ++index) {
+        lis_perf_stage_accumulate(perf, (lis_perf_stage_id)index, 1000000U, 0);
+    }
+    perf->stage_tokens[LIS_PERF_STAGE_PREFILL] = 3U;
+    perf->stage_ns[LIS_PERF_STAGE_FIRST_DECODE] =
+        decodes > 0U ? 2000000U : 0U;
+    perf->stage_tokens[LIS_PERF_STAGE_FIRST_DECODE] = decodes > 0U;
+    perf->stage_ns[LIS_PERF_STAGE_DECODE_STEADY_STATE] =
+        decodes > 1U ? (decodes - 1U) * 4000000U : 0U;
+    perf->stage_tokens[LIS_PERF_STAGE_DECODE_STEADY_STATE] =
+        decodes > 1U ? decodes - 1U : 0U;
+    perf->cost_ns[LIS_PERF_COST_TOKEN_SELECT] = 1500000U;
+    perf->cost_count[LIS_PERF_COST_TOKEN_SELECT] = decodes + 1U;
+    perf->cost_ns[LIS_PERF_COST_IDENTITY] = 7000000U;
+    perf->cost_count[LIS_PERF_COST_IDENTITY] = 4U;
+    perf->identity_bytes = 99U;
+}
+
+static void test_perf_arithmetic(void)
+{
+    /* TTFT = encode + init + prefill + first decode. */
+    static const struct {
+        uint64_t decodes;
+        const char *summary;
+        const char *json;
+    } cases[] = {
+        { 0U, "ttft_ms=3.000 itl_ms=0.000 tps_steady=0.000 "
+              "tps_end_to_end=0.000\n",
+          "\"ttft_ms\":3.000,\"itl_ms\":0.000,\"tps_steady\":0.000,"
+          "\"tps_end_to_end\":0.000," },
+        { 1U, "ttft_ms=5.000 itl_ms=0.000 tps_steady=0.000 "
+              "tps_end_to_end=333.333\n",
+          "\"ttft_ms\":5.000,\"itl_ms\":0.000,\"tps_steady\":0.000,"
+          "\"tps_end_to_end\":333.333," },
+        { 4U, "ttft_ms=5.000 itl_ms=4.000 tps_steady=250.000 "
+              "tps_end_to_end=266.667\n",
+          "\"ttft_ms\":5.000,\"itl_ms\":4.000,\"tps_steady\":250.000,"
+          "\"tps_end_to_end\":266.667," },
+    };
+    const char *costs_json =
+        "\"decode_steady_state\":{\"ns\":12000000,\"ms\":12.000,"
+        "\"tokens\":3}},"
+        "\"costs\":{\"token_select\":{\"ns\":1500000,\"ms\":1.500,"
+        "\"count\":5},\"topk_scan\":{\"ns\":0,\"ms\":0.000,\"count\":0},"
+        "\"identity\":{\"ns\":7000000,\"ms\":7.000,\"count\":4,"
+        "\"bytes\":99}}}";
+    const lis_cli_options options = { .thread_count = 1 };
+    const lis_loaded_model model = { 0 };
+    const lis_artifact_set_id set_id = {
+        "aset1:000102030405060708090a0b0c0d0e0f", 1
+    };
+    const lis_artifact_fingerprint fingerprint = { 1U, 1U, 1 };
+    const size_t tokens[4] = { 0 };
+    lis_artifact_prompt_sequence prompt = { 0 };
+    lis_artifact_run_report report = { 0 };
+    lis_perf_report perf;
+    char text[4096];
+    size_t index;
+
+    prompt.token_count = 3U;
+    prompt.token_id_digest = fingerprint;
+    report.path = "srcs/libs/test_driver_internals.json";
+    report.artifact_set_id = &set_id;
+    report.model_format_name = "safetensors";
+    report.model_family_name = "llama3_decoder";
+    report.backend_name = "reference";
+    report.stop_reason_name = "decode_limit";
+    report.options = &options;
+    report.model = &model;
+    report.binary_fingerprint = fingerprint;
+    report.model_fingerprint = fingerprint;
+    report.config_fingerprint = fingerprint;
+    report.input_fingerprint = fingerprint;
+    report.runtime_fingerprint = fingerprint;
+    report.backend_fingerprint = fingerprint;
+    report.selected_token_ids = tokens;
+    report.selected_token_digest = fingerprint;
+    report.emitted_token_ids = tokens;
+    report.emitted_token_digest = fingerprint;
+    report.kv_cache.valid = 1;
+    report.prompt_sequences = &prompt;
+    report.prompt_sequence_count = 1U;
+    report.perf = &perf;
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        FILE *fp = tmpfile();
+
+        check("tmpfile", fp != NULL);
+        if (fp == NULL) {
+            return;
+        }
+        set_fixed_times(&perf, cases[index].decodes);
+        lis_perf_report_emit(&perf, fp, 1, 3U, (size_t)cases[index].decodes);
+        read_stream(fp, text, sizeof(text));
+        check("perf summary", strstr(text, cases[index].summary) != NULL);
+        check("no cost line among the stages",
+              strstr(text, "perf-cost") == NULL);
+
+        report.emitted_token_count = (size_t)cases[index].decodes;
+        check("write report",
+              lis_artifact_write_run_report(&report) == LIS_STATUS_OK);
+        fp = fopen(report.path, "rb");
+        check("open report", fp != NULL);
+        if (fp == NULL) {
+            return;
+        }
+        read_stream(fp, text, sizeof(text));
+        check("perf JSON", strstr(text, cases[index].json) != NULL);
+    }
+    /* `text` still holds the last report. */
+    check("costs JSON", strstr(text, costs_json) != NULL);
+    remove(report.path);
+    {
+        FILE *fp = tmpfile();
+
+        check("tmpfile", fp != NULL);
+        if (fp == NULL) {
+            return;
+        }
+        lis_perf_costs_emit(&perf, fp);
+        read_stream(fp, text, sizeof(text));
+        check("cost lines",
+              strcmp(text,
+                     "lis: perf-cost tag=t name=token_select ns=1500000 "
+                     "ms=1.500 count=5\n"
+                     "lis: perf-cost tag=t name=topk_scan ns=0 ms=0.000 "
+                     "count=0\n"
+                     "lis: perf-cost tag=t name=identity ns=7000000 "
+                     "ms=7.000 count=4 bytes=99\n") == 0);
+    }
+
+    /* Without --perf nothing is timed or printed. */
+    lis_perf_report_init(&perf, 0, 0, NULL);
+    check("no clock when disabled", lis_perf_cost_start(&perf) == 0U);
+    lis_perf_cost_add(&perf, LIS_PERF_COST_TOKEN_SELECT, 0, 1);
+    check("no cost when disabled",
+          perf.cost_ns[LIS_PERF_COST_TOKEN_SELECT] == 0U &&
+              perf.cost_count[LIS_PERF_COST_TOKEN_SELECT] == 0U);
+}
+
 int main(void)
 {
     test_selection_matches_reference();
     test_token_set_limits();
+    test_perf_arithmetic();
     if (g_failures != 0) {
         fprintf(stderr, "%d driver internals failure(s)\n", g_failures);
         return 1;

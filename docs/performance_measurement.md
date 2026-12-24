@@ -31,6 +31,27 @@ timers, allocation tracking, `perf record` integration, HF-side comparison.
 
 Token-ID input (`--tokens PATH`) has no `tokenizer_encode`; that stage is reported as `ns=0`.
 
+## Costs outside the stages
+
+Some work happens between the stages. It is reported separately, so the stages
+and the summary metrics keep their meaning.
+
+| Cost name      | What it covers                                                   | `count`       |
+|----------------|------------------------------------------------------------------|---------------|
+| `token_select` | Choosing the next token from the logits                          | selections    |
+| `topk_scan`    | The extra vocabulary scan for diagnostics or a decode trace      | scans         |
+| `identity`     | Fingerprinting the binary, model, config, and input for artifacts | files read   |
+
+- `identity` also reports `bytes`, the total size of those files. The files are
+  read once per run however many artifacts are requested, and not at all when
+  none is.
+- `count` of `token_select` is not the number of decodes: a run that stops on a
+  selected token selects once more than it decodes.
+- Costs overlap neither a stage nor each other. Models that hold only
+  validation logits, which the tests use, report no selection costs.
+- The total of all stages and costs is less than the time from process start to
+  exit. The rest is output, artifact writing, and cleanup.
+
 ## Summary metrics
 
 - **TTFT** (Time To First Token) = `tokenizer_encode + runtime_init + prefill + first_decode`.
@@ -54,7 +75,12 @@ lis: perf-stage tag=<TAG> name=first_decode       ns=<N> ms=<M> tokens=1
 lis: perf-stage tag=<TAG> name=decode_steady_state ns=<N> ms=<M> tokens=<D>
 lis: perf-summary tag=<TAG> threads=<T> prompt_tokens=<P> generated_tokens=<G> \
      ttft_ms=<M> itl_ms=<M> tps_steady=<F> tps_end_to_end=<F>
+lis: perf-cost tag=<TAG> name=token_select ns=<N> ms=<M> count=<C>
+lis: perf-cost tag=<TAG> name=topk_scan ns=<N> ms=<M> count=<C>
+lis: perf-cost tag=<TAG> name=identity ns=<N> ms=<M> count=<C> bytes=<B>
 ```
+
+`report.perf.costs` in the JSON run report holds the same values.
 
 Optional per-step lines under `--perf-per-token`:
 
@@ -108,7 +134,7 @@ reporting surfaces.
 - **Page cache**: `model_load` on a cold boot reads gigabytes from disk; subsequent runs hit the OS page cache and are ~2 orders of magnitude faster. The harness discards its first run per cell to normalize this.
 - **Thread pool warm-up**: the first prefill often pays a pthread spin/wake-up cost. `first_decode` absorbs attention-mask and KV-cache-tail initialization. ITL explicitly excludes these.
 - **Clock resolution**: Linux `CLOCK_MONOTONIC` is typically nanosecond-precision but microsecond-accurate. Stages shorter than a few microseconds will show low-significance noise.
-- **`--perf` overhead**: one `clock_gettime` per stage begin/end; on the order of 50 ns per call, far below the resolution of the measurements themselves.
+- **`--perf` overhead**: one `clock_gettime` per stage or cost begin/end; on the order of 50 ns per call, far below the resolution of the measurements themselves.
 
 ## Verification
 
@@ -125,8 +151,9 @@ MODEL=/path/to/plain-rope-llama
   --threads 1 --perf --perf-tag "smoke"
 ```
 
-Expect seven `lis: perf-stage` lines and one `lis: perf-summary` line on stderr,
-all `ms` values > 0. Re-running with `--threads $(nproc)` should reduce
+Expect seven `lis: perf-stage` lines with `ms` > 0, one `lis: perf-summary` line,
+and three `lis: perf-cost` lines on stderr. `topk_scan` and `identity` are 0
+because the command requests neither diagnostics nor artifacts. Re-running with `--threads $(nproc)` should reduce
 `prefill_ms` and `decode_steady_state_ms`. When `--report-json PATH` is added,
 the emitted run report carries the same bounded perf summary in machine-readable
 form.

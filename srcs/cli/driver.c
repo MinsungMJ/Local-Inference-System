@@ -2042,10 +2042,12 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
         lis_cli_topk_result topk = { 0 };
         uint64_t decode_start_ns = 0;
         uint64_t decode_elapsed_ns = 0;
+        uint64_t cost_start_ns = lis_perf_cost_start(perf);
 
         status = lis_cli_select_generation_token(
             policy, logits, vocab_size, &runtime->metadata.config, tok,
             &generated, &token_id, &should_stop, &selection);
+        lis_perf_cost_add(perf, LIS_PERF_COST_TOKEN_SELECT, cost_start_ns, 1);
         if (status != LIS_STATUS_OK) {
             break;
         }
@@ -2060,8 +2062,10 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
             }
         }
         if (diagnostics_enabled || trace_record != NULL) {
+            cost_start_ns = lis_perf_cost_start(perf);
             lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
                                             &generated, token_id, &topk);
+            lis_perf_cost_add(perf, LIS_PERF_COST_TOPK_SCAN, cost_start_ns, 1);
         }
         if (lis_model_config_token_is_eos(&runtime->metadata.config,
                                           token_id)) {
@@ -2322,6 +2326,7 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
     int should_stop = 0;
     lis_cli_selection_diagnostics selection = { 0 };
     lis_cli_topk_result topk = { 0 };
+    uint64_t cost_start_ns = 0;
     uint64_t prompt_tokens_total = 0;
     size_t prompt_idx;
     lis_cli_prefill_fn prefill = NULL;
@@ -2398,9 +2403,11 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
     }
 
     /* Score the next token after the forced prefix. */
+    cost_start_ns = lis_perf_cost_start(perf);
     status = lis_cli_select_generation_token(
         policy, logits, vocab_size, &runtime->metadata.config, tok,
         &generated, &token_id, &should_stop, &selection);
+    lis_perf_cost_add(perf, LIS_PERF_COST_TOKEN_SELECT, cost_start_ns, 1);
     if (status != LIS_STATUS_OK) {
         goto out;
     }
@@ -2423,8 +2430,10 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
     if (diagnostics_enabled) {
         lis_cli_generation_stop_reason reason = LIS_CLI_STOP_NONE;
 
+        cost_start_ns = lis_perf_cost_start(perf);
         lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
                                         &generated, token_id, &topk);
+        lis_perf_cost_add(perf, LIS_PERF_COST_TOPK_SCAN, cost_start_ns, 1);
         fprintf(stderr,
                 "lis: forced-prefix-info prompt_tokens=%zu "
                 "forced_prefix_tokens=%zu forced_prefix_ids=",
@@ -3136,6 +3145,7 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
                      perf.stage_tokens[LIS_PERF_STAGE_DECODE_STEADY_STATE]);
         lis_perf_report_emit(&perf, stderr, (int)options->thread_count,
                              prompt_tokens_total, generated_tokens_total);
+        lis_perf_costs_emit(&perf, stderr);
     }
 
     if (options->diagnostics_enabled) {

@@ -537,6 +537,7 @@ Module layout:
 - `srcs/includes/lis/perf.h` defines the public API: a monotonic nanosecond clock wrapper (`lis_perf_now_ns`), a fixed-slot stage enum `lis_perf_stage_id` (seven entries: `model_load`, `tokenizer_load`, `tokenizer_encode`, `runtime_init`, `prefill`, `first_decode`, `decode_steady_state`), a flat `lis_perf_report` struct owned by the caller, begin/end/accumulate functions, and emit functions that write key=value lines to stderr.
 - `srcs/core/perf.c` implements the primitive using `clock_gettime(CLOCK_MONOTONIC)` with no dynamic allocation on the timing path.
 - `srcs/cli/driver.c` owns the `lis_perf_report` instance, brackets the seven stages around existing inference call sites without changing inference signatures, and emits the report on successful completion when `--perf` is enabled.
+- `lis_perf_cost_id` names the work timed between the stages: token selection, the diagnostic top-k scan, and artifact fingerprinting. It is reported after the summary and changes no stage or summary metric.
 - `srcs/cli/cli.c` parses `--perf`, `--perf-per-token`, and `--perf-tag TAG` into `lis_cli_options`.
 
 Design invariants:
@@ -545,6 +546,7 @@ Design invariants:
 - The runtime, operator, loader, and tokenizer modules know nothing about performance measurement. The instrumentation lives only in the CLI driver.
 - Stage set is fixed at compile time — no dynamic registration, no per-operator timing, no nested scopes. Finer-grained profiling is out of scope for the current measurement surface.
 - Output lives in the existing `lis: ...` stderr convention. The stable line grammar is documented in [`performance_measurement.md`](performance_measurement.md).
+- `tests/perf/compare_binaries.py` compares the time, memory use, and output of two or more builds.
 - External sweep comparison across threads, prompt length, and generation length is driven by `tests/perf/run_perf_matrix.py`; the stage-line protocol remains unchanged, and benchmark artifact snapshots reuse a separate bounded JSON contract.
 
 ## SIMD Backend
