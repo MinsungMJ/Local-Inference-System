@@ -49,6 +49,13 @@ typedef struct {
     size_t count;
 } lis_merge_table;
 
+/* How text is split into pieces before BPE. */
+typedef enum {
+    LIS_SPLIT_NONE = 0,
+    LIS_SPLIT_LLAMA3,
+    LIS_SPLIT_QWEN3
+} lis_split_rule;
+
 /*
  * Tokenizer state. Owns vocabulary byte strings, a merge table for BPE,
  * and a byte-to-token lookup for initial text segmentation.
@@ -73,6 +80,12 @@ typedef struct {
     size_t *special_token_lens;
     size_t *special_token_ids;
     size_t special_token_count;
+    /* The remaining fields are set only by lis_hf_tokenizer_load(). */
+    lis_split_rule split_rule;
+    int require_nfc;
+    /* With ignore_merges: a hash table from piece bytes to token ID + 1. */
+    size_t *piece_ids;
+    size_t piece_capacity;
 } lis_tokenizer;
 
 /*
@@ -89,6 +102,8 @@ size_t lis_tokenizer_vocab_size(const lis_tokenizer *tok);
  * Encode text into token IDs using byte-pair encoding.
  * Caller owns the returned *out_ids array and must free() it.
  * Empty text (text_len == 0) produces zero tokens.
+ * With a split rule or require_nfc, invalid UTF-8 returns LIS_STATUS_FORMAT,
+ * and text that needs NFC normalisation returns LIS_STATUS_UNSUPPORTED.
  */
 lis_status lis_tokenizer_encode(const lis_tokenizer *tok,
                                 const char *text, size_t text_len,
@@ -112,6 +127,18 @@ lis_status lis_merge_table_insert(lis_merge_table *table,
 lis_status lis_merge_table_lookup(const lis_merge_table *table,
                                   size_t first, size_t second,
                                   size_t *out_rank, size_t *out_result);
+
+/*
+ * Text splitting (subsystem-internal). lis_split_next() returns the byte
+ * length of the first piece, at most len. The text must have passed
+ * lis_split_check_text().
+ */
+size_t lis_split_next(lis_split_rule rule, const char *text, size_t len);
+lis_status lis_split_check_text(const char *text, size_t len,
+                                int require_nfc);
+
+/* Whole-piece lookup (subsystem-internal), used when merges are ignored. */
+lis_status lis_piece_table_build(lis_tokenizer *tok);
 
 /* Vocabulary parser (subsystem-internal, called by lis_tokenizer_load) */
 lis_status lis_vocab_parse(const char *data, size_t data_len,

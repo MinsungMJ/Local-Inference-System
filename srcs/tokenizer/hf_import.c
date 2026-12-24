@@ -502,7 +502,6 @@ static lis_status lis_hf_extract_added_tokens(const lis_json_value *root,
         const lis_json_value *entry = &added->as.array.items[index];
         const lis_json_value *id_val = NULL;
         const lis_json_value *content_val = NULL;
-        const lis_json_value *special_val = NULL;
         size_t id;
         lis_status status;
 
@@ -511,15 +510,15 @@ static lis_status lis_hf_extract_added_tokens(const lis_json_value *root,
         }
         id_val = lis_json_object_get(entry, "id");
         content_val = lis_json_object_get(entry, "content");
-        special_val = lis_json_object_get(entry, "special");
         if (id_val == NULL || id_val->type != LIS_JSON_NUMBER ||
             content_val == NULL || content_val->type != LIS_JSON_STRING) {
             return LIS_STATUS_FORMAT;
         }
-        if (special_val != NULL && special_val->type == LIS_JSON_BOOL &&
-            !special_val->as.boolean) {
-            continue;
-        }
+        /*
+         * "special" only marks tokens to hide when text is shown. Tokens
+         * without it, such as Qwen3's <think>, match in the input just the
+         * same.
+         */
         if (id_val->as.number < 0.0 ||
             id_val->as.number != (double)(size_t)id_val->as.number) {
             return LIS_STATUS_FORMAT;
@@ -652,6 +651,120 @@ static lis_status lis_hf_extract_merges(const lis_json_value *merges_arr,
     return LIS_STATUS_OK;
 }
 
+/* --- Text splitting rule --- */
+
+static int lis_hf_string_is(const lis_json_value *value, const char *expected)
+{
+    return value != NULL && value->type == LIS_JSON_STRING &&
+           value->as.string.len == strlen(expected) &&
+           memcmp(value->as.string.data, expected, value->as.string.len) == 0;
+}
+
+static int lis_hf_bool_is(const lis_json_value *value, int expected)
+{
+    return value != NULL && value->type == LIS_JSON_BOOL &&
+           (value->as.boolean != 0) == expected;
+}
+
+/* An object of the given "type" with exactly `count` members. */
+static int lis_hf_component_is(const lis_json_value *value, const char *type,
+                               size_t count)
+{
+    return value != NULL && value->type == LIS_JSON_OBJECT &&
+           value->as.object.count == count &&
+           lis_hf_string_is(lis_json_object_get(value, "type"), type);
+}
+
+static int lis_hf_is_absent(const lis_json_value *value)
+{
+    return value == NULL || value->type == LIS_JSON_NULL;
+}
+
+/*
+ * Accept a pre_tokenizer only when all of it equals a known rule. The model
+ * name is not consulted, and anything else is unsupported.
+ */
+static lis_status lis_hf_extract_split_rule(const lis_json_value *root,
+                                            lis_tokenizer *tok)
+{
+#define SPLIT_BEFORE_NUMBERS \
+    "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|"
+#define SPLIT_AFTER_NUMBERS \
+    "| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+    static const struct {
+        lis_split_rule rule;
+        const char *regex;
+        int trim_offsets;
+    } known[] = {
+        { LIS_SPLIT_LLAMA3,
+          SPLIT_BEFORE_NUMBERS "\\p{N}{1,3}" SPLIT_AFTER_NUMBERS, 1 },
+        { LIS_SPLIT_QWEN3,
+          SPLIT_BEFORE_NUMBERS "\\p{N}" SPLIT_AFTER_NUMBERS, 0 }
+    };
+#undef SPLIT_BEFORE_NUMBERS
+#undef SPLIT_AFTER_NUMBERS
+    const lis_json_value *pre = lis_json_object_get(root, "pre_tokenizer");
+    const lis_json_value *steps = NULL;
+    const lis_json_value *split = NULL;
+    const lis_json_value *bytes = NULL;
+    const lis_json_value *pattern = NULL;
+    size_t index;
+
+    if (lis_hf_is_absent(pre)) {
+        return LIS_STATUS_OK;
+    }
+    if (!lis_hf_component_is(pre, "Sequence", 2)) {
+        return LIS_STATUS_UNSUPPORTED;
+    }
+    steps = lis_json_object_get(pre, "pretokenizers");
+    if (steps == NULL || steps->type != LIS_JSON_ARRAY ||
+        steps->as.array.count != 2) {
+        return LIS_STATUS_UNSUPPORTED;
+    }
+    split = &steps->as.array.items[0];
+    bytes = &steps->as.array.items[1];
+    if (!lis_hf_component_is(split, "Split", 4) ||
+        !lis_hf_string_is(lis_json_object_get(split, "behavior"),
+                          "Isolated") ||
+        !lis_hf_bool_is(lis_json_object_get(split, "invert"), 0) ||
+        !lis_hf_component_is(bytes, "ByteLevel", 4) ||
+        !lis_hf_bool_is(lis_json_object_get(bytes, "add_prefix_space"), 0) ||
+        !lis_hf_bool_is(lis_json_object_get(bytes, "use_regex"), 0)) {
+        return LIS_STATUS_UNSUPPORTED;
+    }
+    pattern = lis_json_object_get(split, "pattern");
+    if (pattern == NULL || pattern->type != LIS_JSON_OBJECT ||
+        pattern->as.object.count != 1) {
+        return LIS_STATUS_UNSUPPORTED;
+    }
+    for (index = 0; index < sizeof(known) / sizeof(known[0]); ++index) {
+        if (lis_hf_string_is(lis_json_object_get(pattern, "Regex"),
+                             known[index].regex) &&
+            lis_hf_bool_is(lis_json_object_get(bytes, "trim_offsets"),
+                           known[index].trim_offsets)) {
+            tok->split_rule = known[index].rule;
+            return LIS_STATUS_OK;
+        }
+    }
+    return LIS_STATUS_UNSUPPORTED;
+}
+
+static lis_status lis_hf_extract_normalizer(const lis_json_value *root,
+                                            lis_tokenizer *tok)
+{
+    const lis_json_value *normalizer =
+        lis_json_object_get(root, "normalizer");
+
+    if (lis_hf_is_absent(normalizer)) {
+        return LIS_STATUS_OK;
+    }
+    if (!lis_hf_component_is(normalizer, "NFC", 1)) {
+        return LIS_STATUS_UNSUPPORTED;
+    }
+    tok->require_nfc = 1;
+    return LIS_STATUS_OK;
+}
+
 /* Build byte_to_token lookup from single-byte vocabulary entries. */
 static void lis_hf_build_byte_lookup(lis_tokenizer *tok)
 {
@@ -679,11 +792,11 @@ lis_status lis_hf_tokenizer_load(const char *path, lis_tokenizer *out)
     lis_json_value root;
     int root_valid = 0;
     lis_str_id_table str_table;
-    int str_table_valid = 0;
     const lis_json_value *model;
     const lis_json_value *type_val;
     const lis_json_value *vocab_val;
     const lis_json_value *merges_val;
+    const lis_json_value *ignore_merges_val;
     lis_status status;
 
     if (path == NULL || out == NULL) {
@@ -739,12 +852,34 @@ lis_status lis_hf_tokenizer_load(const char *path, lis_tokenizer *out)
         goto out;
     }
 
+    status = lis_hf_extract_split_rule(&root, out);
+    if (status != LIS_STATUS_OK) {
+        goto out;
+    }
+    status = lis_hf_extract_normalizer(&root, out);
+    if (status != LIS_STATUS_OK) {
+        goto out;
+    }
+    ignore_merges_val = lis_json_object_get(model, "ignore_merges");
+    if (!lis_hf_is_absent(ignore_merges_val) &&
+        ignore_merges_val->type != LIS_JSON_BOOL) {
+        status = LIS_STATUS_FORMAT;
+        goto out;
+    }
+
     /* Extract vocabulary */
     status = lis_hf_extract_vocab(vocab_val, out, &str_table);
     if (status != LIS_STATUS_OK) {
         goto out;
     }
-    str_table_valid = 1;
+
+    /* Before added tokens, which are never looked up as whole pieces. */
+    if (lis_hf_bool_is(ignore_merges_val, 1)) {
+        status = lis_piece_table_build(out);
+        if (status != LIS_STATUS_OK) {
+            goto out;
+        }
+    }
 
     status = lis_hf_extract_added_tokens(&root, out);
     if (status != LIS_STATUS_OK) {
@@ -763,9 +898,7 @@ lis_status lis_hf_tokenizer_load(const char *path, lis_tokenizer *out)
     status = LIS_STATUS_OK;
 
 out:
-    if (str_table_valid) {
-        lis_str_id_table_destroy(&str_table);
-    }
+    lis_str_id_table_destroy(&str_table);
     if (root_valid) {
         lis_json_destroy(&root);
     }

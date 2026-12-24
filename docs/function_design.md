@@ -69,7 +69,8 @@ This document describes major subsystem responsibilities at design level. It is 
 **Public Interface Responsibility:**
 
 - Load a vocabulary and merge table from a LIS_VOCAB_V1 file.
-- Encode text to token IDs via byte-pair encoding merge rules.
+- Split text into pieces when the tokenizer has a splitting rule, then encode
+  each piece to token IDs via byte-pair encoding merge rules.
 - Decode token IDs to text via vocabulary byte-string lookup.
 - Manage tokenizer lifecycle (load, destroy) with explicit ownership.
 
@@ -78,6 +79,18 @@ This document describes major subsystem responsibilities at design level. It is 
 - Tokenizer object owning vocabulary byte strings, lengths, merge table, and byte-to-token lookup.
 - Merge table as an open-addressing hash mapping `(first, second)` token pairs to `(result, rank)`.
 - BPE node linked list used internally during encoding.
+- `lis_split_rule` (none, Llama 3, or Qwen3) and `require_nfc`, set by the
+  HuggingFace importer.
+- Whole-piece hash table from token bytes to ID, built only for files with
+  `ignore_merges`. It holds model vocabulary entries, not added tokens.
+
+**Text Splitting (`srcs/tokenizer/split.c`):**
+
+- `lis_split_check_text` rejects invalid UTF-8 and, when asked, text that is not
+  in NFC form. It runs before any splitting.
+- `lis_split_next` returns the length of the next piece. Pieces are never empty
+  and together cover the whole span.
+- `unicode_tables.h` is generated and is included only by `split.c`.
 
 **Scope Limitation:**
 

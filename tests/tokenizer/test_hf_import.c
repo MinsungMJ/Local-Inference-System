@@ -1,4 +1,5 @@
 #include "lis/tokenizer.h"
+#include "hf_reference_ids.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -623,6 +624,412 @@ static void test_hf_import_array_merges(void)
 
 /* ===== Main ===== */
 
+/* ===== Text splitting tests ===== */
+
+/* `expected` holds the pieces, each followed by '|'. */
+static void expect_split(lis_split_rule rule, const char *text,
+                         const char *expected)
+{
+    const size_t len = strlen(text);
+    char actual[256];
+    size_t used = 0;
+    size_t offset = 0;
+
+    while (offset < len) {
+        const size_t piece = lis_split_next(rule, text + offset, len - offset);
+
+        if (piece == 0 || piece > len - offset ||
+            used + piece + 1U >= sizeof(actual)) {
+            fprintf(stderr, "FAIL: split returned a bad length\n");
+            ++g_fail;
+            return;
+        }
+        memcpy(actual + used, text + offset, piece);
+        used += piece;
+        actual[used++] = '|';
+        offset += piece;
+    }
+    expect_bytes(expected, actual, used, expected, strlen(expected));
+}
+
+static void test_split_boundaries(void)
+{
+    static const struct {
+        const char *text;
+        const char *expected;
+    } shared[] = {
+        { "Hello world", "Hello| world|" },
+        { "    return", "   | return|" },
+        { "a  b", "a| | b|" },
+        { "a   ", "a|   |" },
+        { " ", " |" },
+        { "\t\tx", "\t|\tx|" },
+        /* Whitespace runs end at their last newline. */
+        { "a\n\n\nb", "a|\n\n\n|b|" },
+        { "a \n \n b", "a| \n \n| b|" },
+        { "a\r\n\tb", "a|\r\n|\tb|" },
+        { "\n x", "\n| x|" },
+        /* Symbols take one leading space and the newlines after them. */
+        { "x == {};\n\ny", "x| ==| {};\n\n|y|" },
+        { "a;\r\n\nb", "a|;\r\n\n|b|" },
+        { "  !!", " | !!|" },
+        { "\t!", "\t|!|" },
+        { "_a-b", "_a|-b|" },
+        /*
+         * Contractions ignore case. In " 'tis" the space and quote are taken
+         * as symbols first, so no contraction is left.
+         */
+        { "don't I'LL we'Ve", "don|'t| I|'LL| we|'Ve|" },
+        { "I'LLx 'Rest", "I|'LL|x| '|Rest|" },
+        { "'sx 'tis ''s", "'s|x| '|tis| ''|s|" },
+        { "'\xC5\xBFx 'r 'v", "'\xC5\xBF|x| '|r| '|v|" },
+        /* Korean, combining marks, an emoji, and wide spaces. */
+        { "\xED\x95\x9C\xEA\xB8\x80 ab\xEA\xB0\x80",
+          "\xED\x95\x9C\xEA\xB8\x80| ab\xEA\xB0\x80|" },
+        { "e\xCC\x81x", "e|\xCC\x81x|" },
+        { "a\xF0\x9F\x98\x80 b", "a|\xF0\x9F\x98\x80| b|" },
+        { "a\xC2\xA0\xE3\x80\x80" "b", "a|\xC2\xA0|\xE3\x80\x80" "b|" },
+    };
+    size_t index;
+
+    for (index = 0; index < sizeof(shared) / sizeof(shared[0]); ++index) {
+        expect_split(LIS_SPLIT_LLAMA3, shared[index].text,
+                     shared[index].expected);
+        expect_split(LIS_SPLIT_QWEN3, shared[index].text,
+                     shared[index].expected);
+    }
+    expect_split(LIS_SPLIT_LLAMA3, "in 2026", "in| |202|6|");
+    expect_split(LIS_SPLIT_QWEN3, "in 2026", "in| |2|0|2|6|");
+    expect_split(LIS_SPLIT_LLAMA3, "a1b\xC2\xBD\xD9\xA3" "45",
+                 "a|1|b|\xC2\xBD\xD9\xA3" "4|5|");
+    expect_split(LIS_SPLIT_NONE, "in 2026\n", "in 2026\n|");
+}
+
+static void test_split_text_check(void)
+{
+    static const struct {
+        const char *text;
+        lis_status expected;
+    } cases[] = {
+        { "", LIS_STATUS_OK },
+        { "\xC3\xA9 \xEA\xB0\x81", LIS_STATUS_OK },
+        /* e + acute, a letter with a singleton mapping, and jamo. */
+        { "e\xCC\x81", LIS_STATUS_UNSUPPORTED },
+        { "\xE2\x84\xAB", LIS_STATUS_UNSUPPORTED },
+        { "\xE1\x84\x80\xE1\x85\xA1", LIS_STATUS_UNSUPPORTED },
+        { "\xEA\xB0\x80\xE1\x86\xA8", LIS_STATUS_UNSUPPORTED },
+        { "\xEA\xB0\x81\xE1\x86\xA8", LIS_STATUS_OK },
+        /* U+00E2 U+0323 becomes U+1EAD through the plain "a". */
+        { "\xC3\xA2\xCC\xA3", LIS_STATUS_UNSUPPORTED },
+        /* U+00E1 U+0302: the acute stays in the way. */
+        { "\xC3\xA1\xCC\x82", LIS_STATUS_OK },
+        /* U+0061 U+0305 U+0301: the overline stays in the way. */
+        { "a\xCC\x85\xCC\x81", LIS_STATUS_OK },
+        /* Marks in the wrong order, and in the right order. */
+        { "x\xCC\x81\xCC\xA3", LIS_STATUS_UNSUPPORTED },
+        { "x\xCC\xA3\xCC\x81", LIS_STATUS_OK },
+        /* Marks that could compose elsewhere: Hindi and Bengali. */
+        { "\xE0\xA4\x9C\xE0\xA4\xBC", LIS_STATUS_OK },
+        { "\xE0\xA6\x95\xE0\xA6\xBE", LIS_STATUS_OK },
+        { "\xE0\xA7\x87\xE0\xA6\xBE", LIS_STATUS_UNSUPPORTED },
+        /* Invalid UTF-8: stray, short, overlong, surrogate, too large. */
+        { "a\x80", LIS_STATUS_FORMAT },
+        { "a\xE2\x82", LIS_STATUS_FORMAT },
+        { "\xC0\xAF", LIS_STATUS_FORMAT },
+        { "\xED\xA0\x80", LIS_STATUS_FORMAT },
+        { "\xF4\x90\x80\x80", LIS_STATUS_FORMAT },
+        { "\xFF", LIS_STATUS_FORMAT },
+    };
+    size_t index;
+
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        const size_t len = strlen(cases[index].text);
+        char label[64];
+
+        snprintf(label, sizeof(label), "split_text_check case %zu", index);
+        expect_status(label, lis_split_check_text(cases[index].text, len, 1),
+                      cases[index].expected);
+        expect_status(label, lis_split_check_text(cases[index].text, len, 0),
+                      cases[index].expected == LIS_STATUS_FORMAT
+                          ? LIS_STATUS_FORMAT
+                          : LIS_STATUS_OK);
+    }
+}
+
+#define SPLIT_PATH "/tmp/lis_test_hf_split.json"
+#define REGEX_WITH(number) \
+    "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\\\r\\\\n\\\\p{L}\\\\p{N}]?\\\\p{L}+|" \
+    number "| ?[^\\\\s\\\\p{L}\\\\p{N}]+[\\\\r\\\\n]*|\\\\s*[\\\\r\\\\n]+|" \
+    "\\\\s+(?!\\\\S)|\\\\s+"
+#define LLAMA3_REGEX REGEX_WITH("\\\\p{N}{1,3}")
+#define QWEN3_REGEX REGEX_WITH("\\\\p{N}")
+#define PRE(regex, split_rest, byte_rest) \
+    "{\"type\":\"Sequence\",\"pretokenizers\":[{\"type\":\"Split\"," \
+    "\"pattern\":{\"Regex\":\"" regex "\"}," split_rest "}," \
+    "{\"type\":\"ByteLevel\"," byte_rest "}]}"
+#define ISOLATED "\"behavior\":\"Isolated\",\"invert\":false"
+#define BYTES(prefix, trim, use) \
+    "\"add_prefix_space\":" prefix ",\"trim_offsets\":" trim \
+    ",\"use_regex\":" use
+#define LLAMA3_PRE PRE(LLAMA3_REGEX, ISOLATED, BYTES("false", "true", "false"))
+#define QWEN3_PRE PRE(QWEN3_REGEX, ISOLATED, BYTES("false", "false", "false"))
+
+/*
+ * IDs: '2'=0 '0'=1 '6'=2 'a'=3 ' '=4 "20"=5 "26"=6 "202"=7 " a"=8 "aa"=9
+ * "a "=10 "aaa"=11, and the added token "<x>"=12. No merge produces "202" or
+ * "aaa", so only a whole-piece lookup finds them. "a " joins two pieces.
+ */
+static int write_split_tokenizer(const char *pre, const char *normalizer,
+                                 const char *ignore_merges)
+{
+    char json[2048];
+    const int written = snprintf(
+        json, sizeof(json),
+        "{%s%s%s%s\"added_tokens\":[{\"id\":12,\"content\":\"<x>\","
+        "\"special\":false}],\"model\":{\"type\":\"BPE\",%s"
+        "\"vocab\":{\"2\":0,\"0\":1,\"6\":2,\"a\":3,\"\\u0120\":4,\"20\":5,"
+        "\"26\":6,\"202\":7,\"\\u0120a\":8,\"aa\":9,\"a\\u0120\":10,"
+        "\"aaa\":11},\"merges\":[\"a \\u0120\",\"\\u0120 a\",\"2 0\","
+        "\"2 6\",\"a a\"]}}",
+        pre == NULL ? "" : "\"pre_tokenizer\":", pre == NULL ? "" : pre,
+        pre == NULL ? "" : ",", normalizer, ignore_merges);
+
+    return written > 0 && (size_t)written < sizeof(json) &&
+           write_file(SPLIT_PATH, json, (size_t)written);
+}
+
+static void expect_ids(const char *label, const lis_tokenizer *tok,
+                       const char *text, size_t text_len,
+                       const size_t *expected, size_t expected_count)
+{
+    size_t *ids = NULL;
+    size_t count = 0;
+
+    expect_status(label,
+                  lis_tokenizer_encode(tok, text, text_len, &ids, &count),
+                  LIS_STATUS_OK);
+    if (count == expected_count &&
+        (count == 0 || memcmp(ids, expected, count * sizeof(*ids)) == 0)) {
+        ++g_pass;
+    } else {
+        size_t index;
+
+        fprintf(stderr, "FAIL: %s: got IDs", label);
+        for (index = 0; index < count; ++index) {
+            fprintf(stderr, " %zu", ids[index]);
+        }
+        fputc('\n', stderr);
+        ++g_fail;
+    }
+    free(ids);
+}
+
+static void test_split_token_ids(void)
+{
+    static const struct {
+        const char *label;
+        const char *pre;
+        const char *ignore_merges;
+        const char *text;
+        size_t count;
+        size_t ids[8];
+    } cases[] = {
+        { "llama3 splits 202|6", LLAMA3_PRE, "", "2026", 3, { 5, 0, 2 } },
+        { "llama3 whole piece", LLAMA3_PRE, "\"ignore_merges\":true,",
+          "2026", 2, { 7, 2 } },
+        { "qwen3 splits digits", QWEN3_PRE, "\"ignore_merges\":false,",
+          "2026", 4, { 0, 1, 0, 2 } },
+        { "no rule", NULL, "", "2026", 2, { 5, 6 } },
+        { "null rule", "null", "\"ignore_merges\":null,", "2026", 2,
+          { 5, 6 } },
+        /* The best-ranked merge, "a ", crosses the piece boundary. */
+        { "no merge across pieces", LLAMA3_PRE, "", "a a", 2, { 3, 8 } },
+        { "merge without pieces", NULL, "", "a a", 2, { 10, 3 } },
+        { "merges, not whole piece", QWEN3_PRE, "", "aaa", 2, { 9, 3 } },
+        { "whole piece", QWEN3_PRE, "\"ignore_merges\":true,", "aaa", 1,
+          { 11 } },
+        /* Each side of an added token is split on its own. */
+        { "added token", LLAMA3_PRE, "", "20<x>26 <x>a", 6,
+          { 5, 12, 6, 4, 12, 3 } },
+        { "added token is not a piece", NULL, "\"ignore_merges\":true,",
+          "a<x>", 2, { 3, 12 } },
+    };
+    size_t index;
+
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        lis_tokenizer tok;
+
+        if (!write_split_tokenizer(cases[index].pre, "",
+                                   cases[index].ignore_merges)) {
+            fprintf(stderr, "FAIL: %s: write error\n", cases[index].label);
+            ++g_fail;
+            continue;
+        }
+        expect_status(cases[index].label,
+                      lis_hf_tokenizer_load(SPLIT_PATH, &tok), LIS_STATUS_OK);
+        expect_ids(cases[index].label, &tok, cases[index].text,
+                   strlen(cases[index].text), cases[index].ids,
+                   cases[index].count);
+        lis_tokenizer_destroy(&tok);
+    }
+    remove(SPLIT_PATH);
+}
+
+static void test_split_rule_rejection(void)
+{
+    static const struct {
+        const char *label;
+        const char *pre;
+        const char *normalizer;
+        const char *ignore_merges;
+        lis_status expected;
+    } cases[] = {
+        { "null fields", "null", "\"normalizer\":null,", "", LIS_STATUS_OK },
+        { "nfc", QWEN3_PRE, "\"normalizer\":{\"type\":\"NFC\"},", "",
+          LIS_STATUS_OK },
+        { "one character off",
+          PRE(REGEX_WITH("\\\\p{N}{1,2}"), ISOLATED,
+              BYTES("false", "true", "false")), "", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "empty regex",
+          PRE("", ISOLATED, BYTES("false", "true", "false")), "", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "prefix space",
+          PRE(LLAMA3_REGEX, ISOLATED, BYTES("true", "true", "false")), "", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "byte-level regex",
+          PRE(LLAMA3_REGEX, ISOLATED, BYTES("false", "true", "true")), "", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "other model's offsets",
+          PRE(LLAMA3_REGEX, ISOLATED, BYTES("false", "false", "false")), "",
+          "", LIS_STATUS_UNSUPPORTED },
+        { "extra byte-level field",
+          PRE(LLAMA3_REGEX, ISOLATED,
+              BYTES("false", "true", "false") ",\"extra\":1"), "", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "behavior",
+          PRE(LLAMA3_REGEX, "\"behavior\":\"Removed\",\"invert\":false",
+              BYTES("false", "true", "false")), "", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "invert",
+          PRE(LLAMA3_REGEX, "\"behavior\":\"Isolated\",\"invert\":true",
+              BYTES("false", "true", "false")), "", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "byte level alone",
+          "{\"type\":\"ByteLevel\"," BYTES("false", "true", "true") "}", "",
+          "", LIS_STATUS_UNSUPPORTED },
+        { "wrong kind", "[]", "", "", LIS_STATUS_UNSUPPORTED },
+        { "empty steps",
+          "{\"type\":\"Sequence\",\"pretokenizers\":[]}", "", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "nfkc", NULL, "\"normalizer\":{\"type\":\"NFKC\"},", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "normalizer sequence", NULL,
+          "\"normalizer\":{\"type\":\"Sequence\",\"normalizers\":[]},", "",
+          LIS_STATUS_UNSUPPORTED },
+        { "ignore_merges kind", NULL, "", "\"ignore_merges\":1,",
+          LIS_STATUS_FORMAT },
+    };
+    size_t index;
+
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        lis_tokenizer tok;
+
+        if (!write_split_tokenizer(cases[index].pre, cases[index].normalizer,
+                                   cases[index].ignore_merges)) {
+            fprintf(stderr, "FAIL: %s: write error\n", cases[index].label);
+            ++g_fail;
+            continue;
+        }
+        expect_status(cases[index].label,
+                      lis_hf_tokenizer_load(SPLIT_PATH, &tok),
+                      cases[index].expected);
+        lis_tokenizer_destroy(&tok);
+    }
+
+    /* A bad value inside an object; the leak check needs AddressSanitizer. */
+    {
+        static const char bad[] = "{\"model\":{\"type\":\"BPE\",\"vocab\":x}}";
+        lis_tokenizer tok;
+
+        if (write_file(SPLIT_PATH, bad, sizeof(bad) - 1U)) {
+            expect_status("bad value in object",
+                          lis_hf_tokenizer_load(SPLIT_PATH, &tok),
+                          LIS_STATUS_FORMAT);
+        }
+    }
+
+    /* Text that cannot be split or normalised is refused, not guessed at. */
+    if (write_split_tokenizer(QWEN3_PRE, "\"normalizer\":{\"type\":\"NFC\"},",
+                              "")) {
+        lis_tokenizer tok;
+        size_t *ids = NULL;
+        size_t count = 0;
+
+        expect_status("nfc load", lis_hf_tokenizer_load(SPLIT_PATH, &tok),
+                      LIS_STATUS_OK);
+        expect_status("non-NFC text",
+                      lis_tokenizer_encode(&tok, "20<x>a\xCC\x81", 8, &ids,
+                                           &count),
+                      LIS_STATUS_UNSUPPORTED);
+        expect_status("invalid UTF-8",
+                      lis_tokenizer_encode(&tok, "20\xFF", 3, &ids, &count),
+                      LIS_STATUS_FORMAT);
+        expect_size("no IDs on failure", ids == NULL && count == 0, 1);
+        lis_tokenizer_destroy(&tok);
+    }
+    remove(SPLIT_PATH);
+}
+
+/*
+ * Compare with IDs recorded from the HuggingFace library. The tokenizer files
+ * are not part of the repository, so their paths come from the environment.
+ */
+static void test_hf_reference_ids(void)
+{
+    static const struct {
+        const char *variable;
+        const hf_reference_case *cases;
+        size_t count;
+    } models[] = {
+        { "LIS_TEST_LLAMA3_TOKENIZER", HF_LLAMA3_IDS,
+          sizeof(HF_LLAMA3_IDS) / sizeof(HF_LLAMA3_IDS[0]) },
+        { "LIS_TEST_QWEN3_TOKENIZER", HF_QWEN3_IDS,
+          sizeof(HF_QWEN3_IDS) / sizeof(HF_QWEN3_IDS[0]) }
+    };
+    size_t model;
+    size_t index;
+
+    for (model = 0; model < sizeof(models) / sizeof(models[0]); ++model) {
+        const char *path = getenv(models[model].variable);
+        lis_tokenizer tok;
+        lis_status status;
+
+        if (path == NULL || path[0] == '\0') {
+            printf("test_hf_import: %s is unset; reference IDs not checked\n",
+                   models[model].variable);
+            continue;
+        }
+        status = lis_hf_tokenizer_load(path, &tok);
+        expect_status(models[model].variable, status, LIS_STATUS_OK);
+        if (status != LIS_STATUS_OK) {
+            continue;
+        }
+        for (index = 0; index < models[model].count; ++index) {
+            const hf_reference_case *item = &models[model].cases[index];
+            char label[96];
+
+            snprintf(label, sizeof(label), "%s case %zu",
+                     models[model].variable, index);
+            expect_ids(label, &tok, item->text, item->text_len, item->ids,
+                       item->count);
+        }
+        printf("test_hf_import: %s checked against %zu reference cases\n",
+               models[model].variable, models[model].count);
+        lis_tokenizer_destroy(&tok);
+    }
+}
+
 int main(void)
 {
     g_pass = 0;
@@ -650,6 +1057,13 @@ int main(void)
     test_hf_import_roundtrip();
     test_hf_import_added_special_token();
     test_hf_import_array_merges();
+
+    /* Text splitting */
+    test_split_boundaries();
+    test_split_text_check();
+    test_split_token_ids();
+    test_split_rule_rejection();
+    test_hf_reference_ids();
 
     printf("test_hf_import: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail > 0 ? 1 : 0;

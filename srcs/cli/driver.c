@@ -2742,6 +2742,11 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
             fprintf(stderr,
                     "lis: tokenizer error: could not load HF tokenizer %s: %s\n",
                     options->hf_tokenizer_path, lis_status_name(status));
+            if (status == LIS_STATUS_UNSUPPORTED) {
+                fprintf(stderr,
+                        "lis: tokenizer error: one of model.type, "
+                        "pre_tokenizer, or normalizer is not supported\n");
+            }
             goto out;
         }
         has_tokenizer = 1;
@@ -2782,6 +2787,15 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
             fprintf(stderr,
                     "lis: tokenizer error: encode failed: %s\n",
                     lis_status_name(status));
+            if (status == LIS_STATUS_FORMAT) {
+                fprintf(stderr,
+                        "lis: tokenizer error: the prompt is not valid "
+                        "UTF-8\n");
+            } else if (status == LIS_STATUS_UNSUPPORTED) {
+                fprintf(stderr,
+                        "lis: tokenizer error: the prompt is not in Unicode "
+                        "NFC form, or has a byte the vocabulary lacks\n");
+            }
             goto out;
         }
         if (encoded_count == 0) {

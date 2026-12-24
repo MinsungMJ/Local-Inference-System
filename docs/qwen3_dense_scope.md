@@ -175,7 +175,9 @@ The Qwen3 Dense path follows the documented precision policy:
 
 The local tokenizer is HuggingFace BPE. Qwen3 Dense tokenizer support is limited to
 direct token IDs plus bounded plain-text encode validation through the existing
-LIS HuggingFace tokenizer import path. It must not add a Jinja/chat-template
+LIS HuggingFace tokenizer import path. That path applies the Qwen3 splitting rule
+and rejects text that is not in NFC form; see
+[the tokenizer scope](hf_tokenizer_compat.md#text-splitting). It must not add a Jinja/chat-template
 engine or imply general Qwen chat-template compatibility.
 
 Direct token-ID input remains the most controlled validation path. Any prompt

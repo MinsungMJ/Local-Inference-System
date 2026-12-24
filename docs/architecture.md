@@ -89,6 +89,11 @@ tokenizer artifact. The CLI exposes this via
 `--hf-tokenizer PATH --prompt TEXT`. LIS_VOCAB_V1 remains available as an
 alternative loading path.
 
+The importer recognises the Llama 3 and Qwen3 text-splitting rules by exact
+match and rejects any other rule. `split.c` implements both, checks UTF-8, and
+checks NFC for files that ask for it. There is no regex engine. See
+[`hf_tokenizer_compat.md`](hf_tokenizer_compat.md#text-splitting).
+
 ### Config / Model Metadata
 
 The config layer owns model-family metadata, Llama style decoder-only settings, dtype expectations, plain RoPE parameters, vocabulary size, layer dimensions, and trained maximum context. It must distinguish functional support envelope from validation/test target envelope. Configs requesting `rope_scaling` or non-default `rope_type` variants are rejected until those RoPE variants are implemented.
@@ -664,7 +669,7 @@ existing Llama path.
 
 The tokenizer boundary remains narrow: direct token IDs are the most controlled
 validation path, and any text prompt validation is limited to bounded plain-text
-encode through the existing HuggingFace BPE importer. Current support does not add
+encode through the existing HuggingFace BPE importer, which applies the Qwen3 splitting rule and accepts NFC text only. Current support does not add
 chat-template/Jinja parsing or broad Qwen tokenizer-template support.
 
 ## Reproducibility and Execution Artifacts

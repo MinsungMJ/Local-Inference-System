@@ -82,6 +82,7 @@ TOKENIZER_SRCS := \
 	srcs/tokenizer/tokenizer.c \
 	srcs/tokenizer/vocab.c \
 	srcs/tokenizer/bpe.c \
+	srcs/tokenizer/split.c \
 	srcs/tokenizer/json_parse.c \
 	srcs/tokenizer/hf_import.c
 
@@ -156,8 +157,8 @@ OBJS := $(APP_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) \
 DEPS := $(OBJS:.o=.d)
 
 .PHONY: all build test docs clean bench verify verify-kernels verify-cli \
-	verify-diff verify-test-isolation verify-token-parity verify-qwen3-sanity \
-	verify-perf-smoke
+	verify-diff verify-test-isolation verify-tokenizer-ids verify-token-parity \
+	verify-qwen3-sanity verify-perf-smoke
 
 # Default build/test do not require model artifacts. Model-backed validation
 # and benchmarks are optional local/manual gates driven by explicit env vars.
@@ -275,6 +276,16 @@ verify-test-isolation: $(BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN)
 		--test-runtime-bin $(TEST_RUNTIME_BIN) \
 		--production-obj-dir $(OBJ_DIR) \
 		--testing-obj-dir $(TESTING_OBJ_DIR)
+
+# Compare token IDs with those recorded from the HuggingFace library.
+verify-tokenizer-ids: $(TEST_HF_IMPORT_BIN)
+	@if [ -z "$(strip $(VERIFY_MODEL))" ] || [ -z "$(strip $(VERIFY_QWEN3_MODEL))" ]; then \
+		printf '%s\n' "error: VERIFY_MODEL and VERIFY_QWEN3_MODEL are required for $@. Set VERIFY_MODEL=/path/to/llama-3-instruct and VERIFY_QWEN3_MODEL=/path/to/qwen3-dense."; \
+		exit 2; \
+	fi
+	LIS_TEST_LLAMA3_TOKENIZER="$(VERIFY_HF_TOKENIZER_PATH)" \
+	LIS_TEST_QWEN3_TOKENIZER="$(VERIFY_QWEN3_MODEL)/tokenizer.json" \
+		$(TEST_HF_IMPORT_BIN)
 
 verify-token-parity: $(BIN)
 	@if [ -z "$(strip $(VERIFY_MODEL))" ]; then \

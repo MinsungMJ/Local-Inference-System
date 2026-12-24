@@ -177,6 +177,7 @@ MODEL_DIR=/path/to/plain-rope-llama
 Model-backed targets require explicit environment variables. Unset variables yield a clear error message; no target falls back to a private path.
 
 ```bash
+make verify-tokenizer-ids VERIFY_MODEL=/path/to/llama-3-instruct VERIFY_QWEN3_MODEL=/path/to/qwen3-dense
 make verify-token-parity VERIFY_MODEL=/path/to/plain-rope-llama
 make verify-diff VERIFY_MODEL=/path/to/frozen-smollm2-135m
 make verify-qwen3-sanity VERIFY_QWEN3_MODEL=/path/to/qwen3-dense

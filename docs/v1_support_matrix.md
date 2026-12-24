@@ -59,15 +59,17 @@ There is no automatic clamping. No new RoPE variants, no YaRN, no llama3 rope, n
 **Supported:**
 - **LIS_VOCAB_V1:** The LIS internal canonical vocabulary binary format.
 - **HuggingFace `tokenizer.json` (BPE Type):** Uncompressed, local `tokenizer.json` files representing standard Byte-Pair Encoding logic.
-- Root-level special `added_tokens` entries for Llama control/chat tokens.
+- Root-level `added_tokens` entries, whether or not they are marked special.
+- The Llama 3 and Qwen3 `pre_tokenizer` rules and the NFC `normalizer`, by exact match. See [the tokenizer scope](hf_tokenizer_compat.md#text-splitting).
 - Qwen3 tokenizer use is limited to direct token IDs and bounded plain-text encode validation through the existing HuggingFace BPE boundary.
 
 **Explicitly Unsupported:**
 - `tokenizer.model` SentencePiece protobufs.
 - `tiktoken` definitions.
 - Non-BPE tokenizers (Unigram, WordPiece).
-- Pre-tokenizer regex splits inside JSON.
-- Post-processor normalizations from JSON.
+- Any other `pre_tokenizer` or `normalizer`. Such a file is rejected.
+- Text that is not valid UTF-8, and text that is not in NFC form when the file asks for NFC.
+- `post_processor` rules from JSON; they are ignored.
 - Chat-template/Jinja execution, broad Qwen tokenizer templates, multi-turn role/session templating, and tool/reasoning templates.
 
 ## 3. Runtime execution

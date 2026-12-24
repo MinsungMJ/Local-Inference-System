@@ -99,6 +99,7 @@ void lis_tokenizer_destroy(lis_tokenizer *tok)
     free(tok->token_lens);
     free(tok->special_token_lens);
     free(tok->special_token_ids);
+    free(tok->piece_ids);
     lis_merge_table_destroy(&tok->merges);
     memset(tok, 0, sizeof(*tok));
 }

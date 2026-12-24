@@ -110,6 +110,76 @@ lis_status lis_merge_table_lookup(const lis_merge_table *table,
     return LIS_STATUS_UNSUPPORTED;
 }
 
+/* --- Whole-piece lookup --- */
+
+static size_t lis_piece_hash(const char *data, size_t len)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    size_t index;
+
+    for (index = 0; index < len; ++index) {
+        hash = (hash ^ (unsigned char)data[index]) *
+               UINT64_C(1099511628211);
+    }
+    return (size_t)hash;
+}
+
+lis_status lis_piece_table_build(lis_tokenizer *tok)
+{
+    size_t capacity;
+    size_t id;
+
+    if (tok == NULL || tok->piece_ids != NULL) {
+        return LIS_STATUS_INVALID_ARGUMENT;
+    }
+    if (tok->vocab_size > SIZE_MAX / 2U - 1U) {
+        return LIS_STATUS_OVERFLOW;
+    }
+    /* At most half full, so a probe always ends at an empty slot. */
+    capacity = tok->vocab_size * 2U + 1U;
+    tok->piece_ids = calloc(capacity, sizeof(*tok->piece_ids));
+    if (tok->piece_ids == NULL) {
+        return LIS_STATUS_NO_MEMORY;
+    }
+    tok->piece_capacity = capacity;
+    for (id = 0; id < tok->vocab_size; ++id) {
+        size_t slot;
+
+        if (tok->token_bytes[id] == NULL) {
+            continue;
+        }
+        slot = lis_piece_hash(tok->token_bytes[id], tok->token_lens[id]) %
+               capacity;
+        while (tok->piece_ids[slot] != 0) {
+            slot = (slot + 1U) % capacity;
+        }
+        tok->piece_ids[slot] = id + 1U;
+    }
+    return LIS_STATUS_OK;
+}
+
+static int lis_piece_table_find(const lis_tokenizer *tok, const char *text,
+                                size_t len, size_t *out_id)
+{
+    size_t slot;
+
+    if (tok->piece_ids == NULL) {
+        return 0;
+    }
+    slot = lis_piece_hash(text, len) % tok->piece_capacity;
+    while (tok->piece_ids[slot] != 0) {
+        const size_t id = tok->piece_ids[slot] - 1U;
+
+        if (tok->token_lens[id] == len &&
+            memcmp(tok->token_bytes[id], text, len) == 0) {
+            *out_id = id;
+            return 1;
+        }
+        slot = (slot + 1U) % tok->piece_capacity;
+    }
+    return 0;
+}
+
 /* --- BPE encode --- */
 
 typedef struct lis_bpe_node {
@@ -310,6 +380,50 @@ static size_t lis_match_special_token(const lis_tokenizer *tok,
     return best_len;
 }
 
+/* Split ordinary text into pieces and append the IDs of each. */
+static lis_status lis_tokenizer_encode_text(const lis_tokenizer *tok,
+                                            const char *text, size_t text_len,
+                                            size_t **ids, size_t *count,
+                                            size_t *capacity)
+{
+    size_t offset = 0;
+
+    if (tok->split_rule != LIS_SPLIT_NONE || tok->require_nfc) {
+        const lis_status status =
+            lis_split_check_text(text, text_len, tok->require_nfc);
+
+        if (status != LIS_STATUS_OK) {
+            return status;
+        }
+    }
+    while (offset < text_len) {
+        const char *piece = text + offset;
+        const size_t piece_len =
+            lis_split_next(tok->split_rule, piece, text_len - offset);
+        size_t *piece_ids = NULL;
+        size_t piece_count = 0;
+        size_t whole_id = 0;
+        lis_status status;
+
+        if (lis_piece_table_find(tok, piece, piece_len, &whole_id)) {
+            status = lis_token_id_append(ids, count, capacity, whole_id);
+        } else {
+            status = lis_tokenizer_encode_bpe_span(tok, piece, piece_len,
+                                                   &piece_ids, &piece_count);
+            if (status == LIS_STATUS_OK) {
+                status = lis_token_ids_append_many(ids, count, capacity,
+                                                   piece_ids, piece_count);
+            }
+            free(piece_ids);
+        }
+        if (status != LIS_STATUS_OK) {
+            return status;
+        }
+        offset += piece_len;
+    }
+    return LIS_STATUS_OK;
+}
+
 lis_status lis_tokenizer_encode(const lis_tokenizer *tok,
                                 const char *text, size_t text_len,
                                 size_t **out_ids, size_t *out_count)
@@ -343,23 +457,12 @@ lis_status lis_tokenizer_encode(const lis_tokenizer *tok,
             ++cursor;
             continue;
         }
-        if (cursor > span_start) {
-            size_t *span_ids = NULL;
-            size_t span_count = 0;
-
-            status = lis_tokenizer_encode_bpe_span(tok, text + span_start,
-                                                   cursor - span_start,
-                                                   &span_ids, &span_count);
-            if (status == LIS_STATUS_OK) {
-                status = lis_token_ids_append_many(&result, &result_count,
-                                                   &result_capacity, span_ids,
-                                                   span_count);
-            }
-            free(span_ids);
-            if (status != LIS_STATUS_OK) {
-                free(result);
-                return status;
-            }
+        status = lis_tokenizer_encode_text(tok, text + span_start,
+                                           cursor - span_start, &result,
+                                           &result_count, &result_capacity);
+        if (status != LIS_STATUS_OK) {
+            free(result);
+            return status;
         }
         status = lis_token_id_append(&result, &result_count,
                                      &result_capacity, token_id);
@@ -370,23 +473,12 @@ lis_status lis_tokenizer_encode(const lis_tokenizer *tok,
         cursor += special_len;
         span_start = cursor;
     }
-    if (span_start < text_len) {
-        size_t *span_ids = NULL;
-        size_t span_count = 0;
-
-        status = lis_tokenizer_encode_bpe_span(tok, text + span_start,
-                                               text_len - span_start,
-                                               &span_ids, &span_count);
-        if (status == LIS_STATUS_OK) {
-            status = lis_token_ids_append_many(&result, &result_count,
-                                               &result_capacity, span_ids,
-                                               span_count);
-        }
-        free(span_ids);
-        if (status != LIS_STATUS_OK) {
-            free(result);
-            return status;
-        }
+    status = lis_tokenizer_encode_text(tok, text + span_start,
+                                       text_len - span_start, &result,
+                                       &result_count, &result_capacity);
+    if (status != LIS_STATUS_OK) {
+        free(result);
+        return status;
     }
 
     *out_ids = result;

@@ -56,6 +56,13 @@ Exact token parity supersedes acceptable numeric noise: if a tolerated numeric
 diff changes greedy token selection in a selected parity case, the result is a
 token-parity regression and the kernel/path must be investigated.
 
+## Tokenizer Reference IDs
+
+`make verify-tokenizer-ids` compares LIS token IDs with IDs recorded from the
+HuggingFace `tokenizers` library. It needs a Llama 3 and a Qwen3
+`tokenizer.json`; the recorded inputs are synthetic. See
+[the tokenizer scope](hf_tokenizer_compat.md#reference-ids).
+
 ## Token-Parity Case
 
 The initial bounded token-parity fixture lives in

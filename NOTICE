@@ -8,3 +8,9 @@ for details.
 Third-party dependency:
 
 * textual >= 0.60, licensed under the MIT License.
+
+Included data:
+
+* srcs/tokenizer/unicode_tables.h is derived from the Unicode Character
+  Database 16.0.0, licensed under the Unicode License V3. See
+  srcs/tokenizer/UNICODE-LICENSE.txt.
