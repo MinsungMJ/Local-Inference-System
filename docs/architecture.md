@@ -681,7 +681,8 @@ LIS provides one bounded execution-artifact contract documented in
 [`repro_execution_artifacts.md`](repro_execution_artifacts.md). The contract is
 opt-in and file-based: `srcs/cli/cli.c` parses `--report-json PATH`, and
 `srcs/cli/driver.c` collects the manifest identity and run outcome for the exact
-execution path that completed.
+execution path that completed. The run report, decode trace, and layer trace
+share one `lis_cli_identity`, so each file is fingerprinted once per run.
 
 The emitted core object is a versioned `run_report` under schema
 `lis.execution_artifact/v1`. Its manifest captures binary, model, config,

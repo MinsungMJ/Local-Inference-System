@@ -680,6 +680,8 @@ for reviewer convenience without changing the canonical JSON contract.
 - `lis_artifact_prompt_sequence`
 - `lis_artifact_run_report`
 - `lis_artifact_fingerprint_file`
+- `lis_artifact_file_state_read`
+- `lis_artifact_fingerprint_unchanged_file`
 - `lis_artifact_fingerprint_current_binary`
 - `lis_artifact_fingerprint_token_ids`
 - `lis_artifact_fingerprint_runtime`

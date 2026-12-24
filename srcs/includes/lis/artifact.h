@@ -46,6 +46,16 @@ typedef struct {
     int valid;
 } lis_artifact_fingerprint;
 
+/* What stat() reports about a file; used to notice that it was changed. */
+typedef struct {
+    uint64_t device;
+    uint64_t inode;
+    uint64_t size_bytes;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    int valid;
+} lis_artifact_file_state;
+
 typedef enum {
     LIS_ARTIFACT_INPUT_MODE_TOKENS = 0,
     LIS_ARTIFACT_INPUT_MODE_VOCAB_PROMPT,
@@ -143,6 +153,17 @@ lis_status lis_artifact_set_id_generate_with_source(
 
 lis_status lis_artifact_fingerprint_file(const char *path,
                                          lis_artifact_fingerprint *out);
+/* Returns UNSUPPORTED for anything but a regular file. */
+lis_status lis_artifact_file_state_read(const char *path,
+                                        lis_artifact_file_state *out);
+/*
+ * Fingerprint the file, then return BAD_STATE unless what was read is still the
+ * file described by `expected`.
+ */
+lis_status lis_artifact_fingerprint_unchanged_file(
+    const char *path,
+    const lis_artifact_file_state *expected,
+    lis_artifact_fingerprint *out);
 lis_status lis_artifact_fingerprint_current_binary(lis_artifact_fingerprint *out);
 lis_status lis_artifact_fingerprint_token_ids(const size_t *ids,
                                               size_t count,

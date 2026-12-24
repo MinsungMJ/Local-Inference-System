@@ -340,28 +340,119 @@ static const char *lis_cli_artifact_input_path(const lis_cli_options *options)
     return options->hf_tokenizer_path;
 }
 
-static lis_status lis_cli_artifact_model_path(const lis_cli_options *options,
-                                              lis_model_format model_format,
-                                              char *buffer,
-                                              size_t buffer_size,
-                                              const char **out_path)
+/*
+ * Identity shared by every artifact of one run. Each file is read at most
+ * once, after inference, and only while it is still the file that was there
+ * before loading, so an artifact never names a file the run did not use.
+ */
+typedef struct {
+    char model_path[1024];
+    lis_artifact_file_state model_state;
+    lis_artifact_file_state config_state;
+    lis_artifact_file_state input_state;
+    int captured;
+    lis_status status; /* BAD_STATE until captured */
+    lis_artifact_fingerprint binary;
+    lis_artifact_fingerprint model;
+    lis_artifact_fingerprint config;
+    lis_artifact_fingerprint input;
+    lis_artifact_fingerprint runtime;
+    lis_artifact_fingerprint backend;
+} lis_cli_identity;
+
+/*
+ * Call before loading. A missing file is left to the loader to report. Returns
+ * UNSUPPORTED for a pipe or device, which cannot be read a second time.
+ */
+static lis_status lis_cli_identity_begin(const lis_cli_options *options,
+                                         lis_cli_identity *identity)
 {
-    if (options == NULL || options->model_path == NULL || out_path == NULL) {
-        return LIS_STATUS_INVALID_ARGUMENT;
+    struct stat info;
+    const int is_directory = stat(options->model_path, &info) == 0 &&
+                             S_ISDIR(info.st_mode);
+
+    memset(identity, 0, sizeof(*identity));
+    identity->status = LIS_STATUS_BAD_STATE;
+    if (snprintf(identity->model_path, sizeof(identity->model_path), "%s%s",
+                 options->model_path,
+                 is_directory ? "/model.safetensors" : "") >=
+        (int)sizeof(identity->model_path)) {
+        return LIS_STATUS_OVERFLOW;
     }
-    if (model_format == LIS_MODEL_FORMAT_HUGGINGFACE_LOCAL) {
-        if (buffer == NULL || buffer_size == 0U) {
-            return LIS_STATUS_INVALID_ARGUMENT;
-        }
-        if (snprintf(buffer, buffer_size, "%s/model.safetensors",
-                     options->model_path) >= (int)buffer_size) {
-            return LIS_STATUS_OVERFLOW;
-        }
-        *out_path = buffer;
-        return LIS_STATUS_OK;
+    if (lis_artifact_file_state_read(identity->model_path,
+                                     &identity->model_state) ==
+            LIS_STATUS_UNSUPPORTED ||
+        lis_artifact_file_state_read(options->config_path,
+                                     &identity->config_state) ==
+            LIS_STATUS_UNSUPPORTED ||
+        lis_artifact_file_state_read(lis_cli_artifact_input_path(options),
+                                     &identity->input_state) ==
+            LIS_STATUS_UNSUPPORTED) {
+        return LIS_STATUS_UNSUPPORTED;
     }
-    *out_path = options->model_path;
     return LIS_STATUS_OK;
+}
+
+/* The first call does the work; later calls return the same result. */
+static lis_status lis_cli_identity_capture(const lis_cli_options *options,
+                                           const lis_loaded_model *model,
+                                           const char *backend_name,
+                                           lis_perf_report *perf,
+                                           lis_cli_identity *identity)
+{
+    const struct {
+        const char *path;
+        const lis_artifact_file_state *state;
+        lis_artifact_fingerprint *out;
+    } files[] = {
+        { identity->model_path, &identity->model_state, &identity->model },
+        { options->config_path, &identity->config_state, &identity->config },
+        { lis_cli_artifact_input_path(options), &identity->input_state,
+          &identity->input },
+    };
+    const uint64_t start_ns = identity->captured
+        ? 0 : lis_perf_cost_start(perf);
+    uint64_t file_count = 0;
+    size_t index;
+    lis_status status;
+
+    if (identity->captured) {
+        return identity->status;
+    }
+    status = lis_artifact_fingerprint_current_binary(&identity->binary);
+    if (status == LIS_STATUS_OK) {
+        ++file_count;
+        perf->identity_bytes += identity->binary.size_bytes;
+    }
+    for (index = 0;
+         status == LIS_STATUS_OK && index < sizeof(files) / sizeof(files[0]);
+         ++index) {
+        status = lis_artifact_fingerprint_unchanged_file(
+            files[index].path, files[index].state, files[index].out);
+        if (status == LIS_STATUS_OK) {
+            ++file_count;
+            perf->identity_bytes += files[index].out->size_bytes;
+        } else if (status == LIS_STATUS_BAD_STATE) {
+            fprintf(stderr,
+                    "lis: artifact error: %s changed during the run\n",
+                    files[index].path);
+        }
+    }
+    if (status == LIS_STATUS_OK) {
+        status = lis_artifact_fingerprint_runtime(
+            options, model->format, model->metadata.config.family,
+            lis_cli_artifact_input_mode(options), backend_name,
+            &identity->runtime);
+    }
+    if (status == LIS_STATUS_OK) {
+        status = lis_artifact_fingerprint_backend(backend_name,
+                                                  options->thread_count,
+                                                  &identity->backend);
+    }
+    lis_perf_cost_add(perf, LIS_PERF_COST_IDENTITY, start_ns, file_count);
+    identity->status = status;
+    identity->captured = 1;
+    return status;
 }
 
 static lis_status lis_cli_artifact_build_prompt_sequences(
@@ -516,6 +607,7 @@ static lis_status lis_cli_write_execution_artifact(
     const char *backend_name,
     const char *precision_path,
     const lis_artifact_set_id *artifact_set_id,
+    const lis_cli_identity *identity,
     const lis_cli_execution_record *record,
     const lis_artifact_forced_prefix_report *forced_prefix,
     lis_status run_status,
@@ -525,9 +617,6 @@ static lis_status lis_cli_write_execution_artifact(
     lis_artifact_prompt_sequence *prompt_sequences = NULL;
     lis_artifact_fingerprint selected_digest = { 0 };
     lis_artifact_fingerprint emitted_digest = { 0 };
-    char model_path_buffer[1024];
-    const char *model_path = NULL;
-    const char *input_path = NULL;
     const char *stop_reason_name = NULL;
     static const size_t empty_token_ids[1] = { 0 };
     lis_status status;
@@ -540,16 +629,8 @@ static lis_status lis_cli_write_execution_artifact(
         return LIS_STATUS_INVALID_ARGUMENT;
     }
 
-    status = lis_cli_artifact_model_path(options, model->format,
-                                           model_path_buffer,
-                                           sizeof(model_path_buffer),
-                                           &model_path);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    input_path = lis_cli_artifact_input_path(options);
-    if (input_path == NULL) {
-        return LIS_STATUS_INVALID_ARGUMENT;
+    if (identity->status != LIS_STATUS_OK) {
+        return identity->status;
     }
 
     status = lis_cli_artifact_build_prompt_sequences(batch, &prompt_sequences,
@@ -573,42 +654,12 @@ static lis_status lis_cli_write_execution_artifact(
         return status;
     }
 
-    status = lis_artifact_fingerprint_current_binary(&report.binary_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        free(prompt_sequences);
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(model_path, &report.model_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        free(prompt_sequences);
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(options->config_path,
-                                            &report.config_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        free(prompt_sequences);
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(input_path, &report.input_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        free(prompt_sequences);
-        return status;
-    }
-    status = lis_artifact_fingerprint_runtime(
-        options, model->format, model->metadata.config.family,
-        lis_cli_artifact_input_mode(options), backend_name,
-        &report.runtime_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        free(prompt_sequences);
-        return status;
-    }
-    status = lis_artifact_fingerprint_backend(backend_name,
-                                               options->thread_count,
-                                               &report.backend_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        free(prompt_sequences);
-        return status;
-    }
+    report.binary_fingerprint = identity->binary;
+    report.model_fingerprint = identity->model;
+    report.config_fingerprint = identity->config;
+    report.input_fingerprint = identity->input;
+    report.runtime_fingerprint = identity->runtime;
+    report.backend_fingerprint = identity->backend;
 
     stop_reason_name = lis_cli_stop_reason_name(record->stop_reason);
     report.model_format_name = lis_model_format_name(model->format);
@@ -1661,13 +1712,10 @@ static lis_status lis_cli_write_trace_artifact(
     const char *backend_name,
     const char *precision_path,
     const lis_artifact_set_id *artifact_set_id,
+    const lis_cli_identity *identity,
     const lis_trace_record *trace_record)
 {
     lis_trace_artifact artifact = { 0 };
-    char model_path_buffer[1024];
-    const char *model_path = NULL;
-    const char *input_path = NULL;
-    lis_status status;
 
     if (options == NULL || options->trace_json_path == NULL ||
         model == NULL || batch == NULL || backend_name == NULL ||
@@ -1676,16 +1724,8 @@ static lis_status lis_cli_write_trace_artifact(
         return LIS_STATUS_INVALID_ARGUMENT;
     }
 
-    status = lis_cli_artifact_model_path(options, model->format,
-                                          model_path_buffer,
-                                          sizeof(model_path_buffer),
-                                          &model_path);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    input_path = lis_cli_artifact_input_path(options);
-    if (input_path == NULL) {
-        return LIS_STATUS_INVALID_ARGUMENT;
+    if (identity->status != LIS_STATUS_OK) {
+        return identity->status;
     }
 
     artifact.path = options->trace_json_path;
@@ -1699,43 +1739,14 @@ static lis_status lis_cli_write_trace_artifact(
     artifact.input_mode = lis_cli_artifact_input_mode(options);
     artifact.output_mode = lis_cli_artifact_output_mode(has_tokenizer);
 
-    status = lis_artifact_fingerprint_current_binary(&artifact.binary_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(model_path, &artifact.model_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(options->config_path,
-                                           &artifact.config_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(input_path, &artifact.input_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_runtime(
-        options, model->format, model->metadata.config.family,
-        artifact.input_mode, backend_name,
-        &artifact.runtime_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_backend(backend_name,
-                                               options->thread_count,
-                                               &artifact.backend_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
+    artifact.binary_fingerprint = identity->binary;
+    artifact.model_fingerprint = identity->model;
+    artifact.config_fingerprint = identity->config;
+    artifact.input_fingerprint = identity->input;
+    artifact.runtime_fingerprint = identity->runtime;
+    artifact.backend_fingerprint = identity->backend;
 
-    status = lis_trace_artifact_write(&artifact, trace_record);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-
-    return LIS_STATUS_OK;
+    return lis_trace_artifact_write(&artifact, trace_record);
 }
 
 static lis_status lis_cli_write_layer_trace_artifact(
@@ -1746,14 +1757,11 @@ static lis_status lis_cli_write_layer_trace_artifact(
     const char *backend_name,
     const char *precision_path,
     const lis_artifact_set_id *artifact_set_id,
+    const lis_cli_identity *identity,
     const lis_layer_trace_record *layer_trace_record,
     const lis_intra_layer_trace_record *intra_layer_record)
 {
     lis_layer_trace_artifact artifact = { 0 };
-    char model_path_buffer[1024];
-    const char *model_path = NULL;
-    const char *input_path = NULL;
-    lis_status status;
 
     if (options == NULL || options->layer_trace_json_path == NULL ||
         model == NULL || batch == NULL || backend_name == NULL ||
@@ -1762,16 +1770,8 @@ static lis_status lis_cli_write_layer_trace_artifact(
         return LIS_STATUS_INVALID_ARGUMENT;
     }
 
-    status = lis_cli_artifact_model_path(options, model->format,
-                                          model_path_buffer,
-                                          sizeof(model_path_buffer),
-                                          &model_path);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    input_path = lis_cli_artifact_input_path(options);
-    if (input_path == NULL) {
-        return LIS_STATUS_INVALID_ARGUMENT;
+    if (identity->status != LIS_STATUS_OK) {
+        return identity->status;
     }
 
     artifact.path = options->layer_trace_json_path;
@@ -1786,43 +1786,14 @@ static lis_status lis_cli_write_layer_trace_artifact(
     artifact.output_mode = lis_cli_artifact_output_mode(has_tokenizer);
     artifact.intra_layer_record = intra_layer_record;
 
-    status = lis_artifact_fingerprint_current_binary(&artifact.binary_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(model_path, &artifact.model_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(options->config_path,
-                                           &artifact.config_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_file(input_path, &artifact.input_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_runtime(
-        options, model->format, model->metadata.config.family,
-        artifact.input_mode, backend_name,
-        &artifact.runtime_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-    status = lis_artifact_fingerprint_backend(backend_name,
-                                               options->thread_count,
-                                               &artifact.backend_fingerprint);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
+    artifact.binary_fingerprint = identity->binary;
+    artifact.model_fingerprint = identity->model;
+    artifact.config_fingerprint = identity->config;
+    artifact.input_fingerprint = identity->input;
+    artifact.runtime_fingerprint = identity->runtime;
+    artifact.backend_fingerprint = identity->backend;
 
-    status = lis_layer_trace_artifact_write(&artifact, layer_trace_record);
-    if (status != LIS_STATUS_OK) {
-        return status;
-    }
-
-    return LIS_STATUS_OK;
+    return lis_layer_trace_artifact_write(&artifact, layer_trace_record);
 }
 
 static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
@@ -2498,6 +2469,8 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
     int artifact_emitted = 0;
     int use_hf_forward = 0;
     lis_perf_report perf = { 0 };
+    lis_cli_identity identity = { 0 };
+    int identity_requested = 0;
     lis_layer_trace_record layer_trace_record_data = { 0 };
     lis_layer_trace_record *layer_trace_record = NULL;
     lis_intra_layer_trace_record intra_layer_record_data = { 0 };
@@ -2667,6 +2640,19 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
             }
             free(forced_prefix_ids);
             return status;
+        }
+    }
+
+    identity_requested = artifact_requested || trace_record != NULL ||
+                         layer_trace_record != NULL;
+    if (identity_requested) {
+        status = lis_cli_identity_begin(options, &identity);
+        if (status != LIS_STATUS_OK) {
+            fprintf(stderr,
+                    "lis: artifact error: artifacts need the model, config, "
+                    "and input to be regular files with short paths: %s\n",
+                    lis_status_name(status));
+            goto out;
         }
     }
 
@@ -3132,6 +3118,12 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
         execution_record.stop_reason = LIS_CLI_STOP_RUNTIME_ERROR;
         goto out;
     }
+    /* Before the perf output, so stderr and the report show the same costs. A
+     * failure is reported by each artifact that needed the identity. */
+    if (identity_requested) {
+        (void)lis_cli_identity_capture(options, &model, backend_name, &perf,
+                                       &identity);
+    }
     if (perf.enabled) {
         size_t prompt_tokens_total = 0;
         size_t generated_tokens_total = 0;
@@ -3174,6 +3166,7 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
                                                   has_tokenizer, backend_name,
                                                   precision_path,
                                                   &artifact_set_id,
+                                                  &identity,
                                                   &execution_record,
                                                   forced_prefix_report.valid
                                                       ? &forced_prefix_report
@@ -3196,6 +3189,7 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
             options, &model, &batch, has_tokenizer, backend_name,
             precision_path,
             &artifact_set_id,
+            &identity,
             trace_record);
         if (trace_status != LIS_STATUS_OK) {
             fprintf(stderr,
@@ -3222,6 +3216,7 @@ lis_status lis_cli_run_inference(const lis_cli_options *options)
                 options, &model, &batch, has_tokenizer, backend_name,
                 precision_path,
                 &artifact_set_id,
+                &identity,
                 layer_trace_record,
                 intra_layer_record);
             if (layer_trace_status != LIS_STATUS_OK) {
@@ -3244,10 +3239,13 @@ out:
             status != LIS_STATUS_OK) {
             execution_record.stop_reason = LIS_CLI_STOP_RUNTIME_ERROR;
         }
+        (void)lis_cli_identity_capture(options, &model, backend_name, &perf,
+                                       &identity);
         artifact_status = lis_cli_write_execution_artifact(
             options, &model, &batch, &runtime, has_tokenizer, backend_name,
             precision_path,
             &artifact_set_id,
+            &identity,
             &execution_record, NULL, status, &perf);
         if (artifact_status != LIS_STATUS_OK) {
             fprintf(stderr,

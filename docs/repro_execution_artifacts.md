@@ -35,7 +35,15 @@ Each run report contains:
     `raw_greedy`. Reports without this field come from builds that had only the
     default policy. The runtime fingerprint also differs between the two
   - optional bounded perf summary when `--perf` is enabled, emitted under
-    `report.perf`
+    `report.perf`. Its `costs` object is additive and absent in older reports
+
+All artifacts of one run share one set of fingerprints. The model, config, and
+input are read once, after inference, and only if each is still the file that
+was there before loading (same device, inode, size, and modification time). If
+one changed, was replaced, or cannot be read completely, every requested
+artifact fails and LIS exits with an error. These three must be regular files.
+A file rewritten in place with its old size and modification time restored is
+not detected.
 
 The prompt identity is bounded and deterministic: LIS records token counts and
 token-ID digests, not raw prompt text. The generated-text payload is also
@@ -488,8 +496,8 @@ Compatibility rules:
   `lis: generation-diagnostic `,
   `lis: generation-diagnostic-candidate `, `lis: layer-checkpoint `, and
   `lis: simd backend=`.
-- Additive stderr lines, including `lis: generation-diagnostic-reasoning `
-  and `lis: precision path=`, must not mutate existing lines.
+- Additive stderr lines, including `lis: generation-diagnostic-reasoning `,
+  `lis: precision path=`, and `lis: perf-cost `, must not mutate existing lines.
 
 Current LIS Inspect limitation:
 

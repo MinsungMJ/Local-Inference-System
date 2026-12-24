@@ -6,19 +6,47 @@
 
 #include "../../srcs/cli/driver.c"
 
+#define DIR_PATH "srcs/libs/test_driver_identity"
+#define MODEL_FILE DIR_PATH "/model.safetensors"
+#define CONFIG_FILE DIR_PATH "/config.json"
+#define INPUT_FILE DIR_PATH "/tokens.txt"
+
 static int g_failures = 0;
 
 /* Linked with --wrap, so every call goes through these. */
 void *__real_calloc(size_t count, size_t size);
 void *__wrap_calloc(size_t count, size_t size);
+FILE *__real_fopen(const char *path, const char *mode);
+FILE *__wrap_fopen(const char *path, const char *mode);
 
 static int g_fail_calloc = 0;
 static size_t g_calloc_bytes = 0; /* of the last call */
+static size_t g_model_opens = 0;
+/* Called around the opening of the model file, when not NULL. */
+static void (*g_before_model_open)(void) = NULL;
+static void (*g_after_model_open)(void) = NULL;
 
 void *__wrap_calloc(size_t count, size_t size)
 {
     g_calloc_bytes = count * size;
     return g_fail_calloc ? NULL : __real_calloc(count, size);
+}
+
+FILE *__wrap_fopen(const char *path, const char *mode)
+{
+    const int is_model =
+        strcmp(path, MODEL_FILE) == 0 && strcmp(mode, "rb") == 0;
+    FILE *fp;
+
+    g_model_opens += is_model;
+    if (is_model && g_before_model_open != NULL) {
+        g_before_model_open();
+    }
+    fp = __real_fopen(path, mode);
+    if (is_model && g_after_model_open != NULL) {
+        g_after_model_open();
+    }
+    return fp;
 }
 
 static void check(const char *label, int ok)
@@ -262,6 +290,138 @@ static void test_token_set_limits(void)
     lis_cli_token_set_destroy(&set);
 }
 
+/* ===== Run identity ===== */
+
+static void write_bytes(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "wb");
+
+    check("write fixture", fp != NULL && fputs(text, fp) >= 0);
+    if (fp != NULL) {
+        fclose(fp);
+    }
+}
+
+static void write_identity_files(void)
+{
+    write_bytes(MODEL_FILE, "model bytes");
+    write_bytes(CONFIG_FILE, "config");
+    write_bytes(INPUT_FILE, "0 1 2");
+}
+
+static void replace_model(void)
+{
+    write_bytes(DIR_PATH "/new", "MODEL BYTES");
+    check("replace", rename(DIR_PATH "/new", MODEL_FILE) == 0);
+}
+
+static void truncate_model(void)
+{
+    check("truncate", truncate(MODEL_FILE, 4) == 0);
+}
+
+static void rewrite_model(void)
+{
+    /* Same size and inode; only the modification time tells. */
+    const struct timespec times[2] = { { 0, UTIME_NOW }, { 1, 0 } };
+
+    write_bytes(MODEL_FILE, "MODEL BYTES");
+    check("touch", utimensat(AT_FDCWD, MODEL_FILE, times, 0) == 0);
+}
+
+static void remove_model(void)
+{
+    check("remove", remove(MODEL_FILE) == 0);
+}
+
+static void test_identity(void)
+{
+    static const struct {
+        const char *label;
+        void (*before_open)(void);
+        void (*after_open)(void);
+        lis_status expected;
+    } cases[] = {
+        { "unchanged", NULL, NULL, LIS_STATUS_OK },
+        { "replaced", replace_model, NULL, LIS_STATUS_BAD_STATE },
+        { "truncated", truncate_model, NULL, LIS_STATUS_BAD_STATE },
+        { "rewritten", rewrite_model, NULL, LIS_STATUS_BAD_STATE },
+        { "removed", remove_model, NULL, LIS_STATUS_IO },
+        { "short read", NULL, truncate_model, LIS_STATUS_BAD_STATE },
+        { "rewritten while read", NULL, rewrite_model, LIS_STATUS_BAD_STATE },
+        /* The open file still has the original bytes. */
+        { "replaced while read", NULL, replace_model, LIS_STATUS_OK },
+    };
+    const lis_cli_options options = {
+        .model_path = DIR_PATH, .config_path = CONFIG_FILE,
+        .token_path = INPUT_FILE, .context_length = 4, .batch_size = 1,
+        .generation_limit = 1, .thread_count = 1
+    };
+    lis_loaded_model model = { 0 };
+    size_t index;
+
+    model.format = LIS_MODEL_FORMAT_HUGGINGFACE_LOCAL;
+    model.metadata.config.family = LIS_MODEL_FAMILY_LLAMA3_DECODER;
+    if (mkdir(DIR_PATH, 0755) != 0 && errno != EEXIST) {
+        check("mkdir", 0);
+        return;
+    }
+    for (index = 0; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+        lis_cli_identity identity;
+        lis_perf_report perf;
+
+        write_identity_files();
+        lis_perf_report_init(&perf, 1, 0, NULL);
+        check(cases[index].label,
+              lis_cli_identity_begin(&options, &identity) == LIS_STATUS_OK &&
+                  identity.status == LIS_STATUS_BAD_STATE);
+        g_model_opens = 0;
+        g_before_model_open = cases[index].before_open;
+        g_after_model_open = cases[index].after_open;
+        check(cases[index].label,
+              lis_cli_identity_capture(&options, &model, "reference", &perf,
+                                       &identity) == cases[index].expected);
+        /* A failure must not turn into success, or read the file again. */
+        check(cases[index].label,
+              lis_cli_identity_capture(&options, &model, "reference", &perf,
+                                       &identity) == cases[index].expected);
+        g_before_model_open = NULL;
+        g_after_model_open = NULL;
+        check("model is read once", g_model_opens == 1U);
+        check("model identity exists only on success",
+              identity.model.valid == (cases[index].expected ==
+                                       LIS_STATUS_OK));
+        if (cases[index].expected == LIS_STATUS_OK) {
+            lis_artifact_fingerprint direct;
+
+            check("direct fingerprint",
+                  cases[index].after_open != NULL ||
+                      (lis_artifact_fingerprint_file(MODEL_FILE, &direct) ==
+                           LIS_STATUS_OK &&
+                       direct.digest == identity.model.digest &&
+                       direct.size_bytes == identity.model.size_bytes));
+            check("identity cost",
+                  perf.cost_count[LIS_PERF_COST_IDENTITY] == 4U &&
+                      perf.identity_bytes ==
+                          identity.binary.size_bytes + 11U + 6U + 5U);
+        }
+    }
+    write_identity_files();
+    remove(INPUT_FILE);
+    check("mkfifo", mkfifo(INPUT_FILE, 0600) == 0);
+    {
+        lis_cli_identity identity;
+
+        check("pipe input is refused",
+              lis_cli_identity_begin(&options, &identity) ==
+                  LIS_STATUS_UNSUPPORTED);
+    }
+    remove(MODEL_FILE);
+    remove(CONFIG_FILE);
+    remove(INPUT_FILE);
+    rmdir(DIR_PATH);
+}
+
 /* ===== Performance arithmetic with fixed times ===== */
 
 static void read_stream(FILE *fp, char *out, size_t size)
@@ -422,6 +582,7 @@ int main(void)
 {
     test_selection_matches_reference();
     test_token_set_limits();
+    test_identity();
     test_perf_arithmetic();
     if (g_failures != 0) {
         fprintf(stderr, "%d driver internals failure(s)\n", g_failures);

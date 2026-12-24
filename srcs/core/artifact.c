@@ -1,3 +1,8 @@
+#if !defined(_POSIX_C_SOURCE) || (_POSIX_C_SOURCE - 0) < 200809L
+#undef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "lis/artifact.h"
 
 #include <inttypes.h>
@@ -5,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 
 #define LIS_ARTIFACT_FNV64_OFFSET UINT64_C(14695981039346656037)
 #define LIS_ARTIFACT_FNV64_PRIME UINT64_C(1099511628211)
@@ -463,18 +469,61 @@ void lis_artifact_digest_hex(const lis_artifact_fingerprint *fingerprint,
              fingerprint->digest);
 }
 
-lis_status lis_artifact_fingerprint_file(const char *path,
-                                         lis_artifact_fingerprint *out)
+static lis_status lis_artifact_file_state_from_stat(
+    const struct stat *info, lis_artifact_file_state *out)
 {
-    unsigned char buf[4096];
-    uint64_t digest = lis_artifact_hash_init();
-    FILE *fp = NULL;
-    size_t total = 0;
+    if (!S_ISREG(info->st_mode)) {
+        return LIS_STATUS_UNSUPPORTED;
+    }
+    out->device = (uint64_t)info->st_dev;
+    out->inode = (uint64_t)info->st_ino;
+    out->size_bytes = (uint64_t)info->st_size;
+    out->mtime_sec = (int64_t)info->st_mtim.tv_sec;
+    out->mtime_nsec = (int64_t)info->st_mtim.tv_nsec;
+    out->valid = 1;
+    return LIS_STATUS_OK;
+}
+
+lis_status lis_artifact_file_state_read(const char *path,
+                                        lis_artifact_file_state *out)
+{
+    struct stat info;
 
     if (path == NULL || out == NULL) {
         return LIS_STATUS_INVALID_ARGUMENT;
     }
     memset(out, 0, sizeof(*out));
+    if (stat(path, &info) != 0) {
+        return LIS_STATUS_IO;
+    }
+    return lis_artifact_file_state_from_stat(&info, out);
+}
+
+static int lis_artifact_stream_has_state(
+    FILE *fp, const lis_artifact_file_state *expected)
+{
+    lis_artifact_file_state now = { 0 };
+    struct stat info;
+
+    return fstat(fileno(fp), &info) == 0 &&
+           lis_artifact_file_state_from_stat(&info, &now) == LIS_STATUS_OK &&
+           now.device == expected->device && now.inode == expected->inode &&
+           now.size_bytes == expected->size_bytes &&
+           now.mtime_sec == expected->mtime_sec &&
+           now.mtime_nsec == expected->mtime_nsec;
+}
+
+/* `expected` is NULL when the file's state does not matter. */
+static lis_status lis_artifact_fingerprint_stream(
+    const char *path,
+    const lis_artifact_file_state *expected,
+    lis_artifact_fingerprint *out)
+{
+    unsigned char buf[4096];
+    uint64_t digest = lis_artifact_hash_init();
+    FILE *fp = NULL;
+    size_t total = 0;
+    lis_status status = LIS_STATUS_OK;
 
     fp = fopen(path, "rb");
     if (fp == NULL) {
@@ -489,19 +538,54 @@ lis_status lis_artifact_fingerprint_file(const char *path,
         }
         if (got < sizeof(buf)) {
             if (ferror(fp)) {
-                fclose(fp);
-                return LIS_STATUS_IO;
+                status = LIS_STATUS_IO;
+                goto out;
             }
             break;
         }
     }
-    if (fclose(fp) != 0) {
-        return LIS_STATUS_IO;
+    if (expected != NULL &&
+        (total != expected->size_bytes ||
+         !lis_artifact_stream_has_state(fp, expected))) {
+        status = LIS_STATUS_BAD_STATE;
+    }
+
+out:
+    if (fclose(fp) != 0 && status == LIS_STATUS_OK) {
+        status = LIS_STATUS_IO;
+    }
+    if (status != LIS_STATUS_OK) {
+        return status;
     }
     out->digest = digest;
     out->size_bytes = total;
     out->valid = 1;
     return LIS_STATUS_OK;
+}
+
+lis_status lis_artifact_fingerprint_file(const char *path,
+                                         lis_artifact_fingerprint *out)
+{
+    if (path == NULL || out == NULL) {
+        return LIS_STATUS_INVALID_ARGUMENT;
+    }
+    memset(out, 0, sizeof(*out));
+    return lis_artifact_fingerprint_stream(path, NULL, out);
+}
+
+lis_status lis_artifact_fingerprint_unchanged_file(
+    const char *path,
+    const lis_artifact_file_state *expected,
+    lis_artifact_fingerprint *out)
+{
+    if (path == NULL || expected == NULL || out == NULL) {
+        return LIS_STATUS_INVALID_ARGUMENT;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!expected->valid) {
+        return LIS_STATUS_IO;
+    }
+    return lis_artifact_fingerprint_stream(path, expected, out);
 }
 
 lis_status lis_artifact_fingerprint_current_binary(lis_artifact_fingerprint *out)
