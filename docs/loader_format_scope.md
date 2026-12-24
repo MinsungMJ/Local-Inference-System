@@ -46,7 +46,7 @@ minimal fields needed by `lis_model_metadata`:
 - `torch_dtype`
 - `max_position_embeddings`
 
-The parser accepts `model_type` values `llama` and `llama3` as the initial Llama-style decoder-only boundary, but only for plain RoPE configs that use `rope_theta`. Configs containing `rope_scaling` or a non-default `rope_type` are rejected with `LIS_STATUS_UNSUPPORTED` because LIS does not implement those RoPE variants. GPT-2, Mistral, and GPT-OSS config parsing remain unsupported extension paths.
+The parser accepts `model_type` values `llama` and `llama3` as the initial Llama-style decoder-only boundary, but only for plain RoPE configs that use `rope_theta`. Configs containing non-null `rope_scaling` or `rope_parameters` or a non-default `rope_type` are rejected with `LIS_STATUS_UNSUPPORTED` because LIS does not implement those RoPE variants. Other rejected settings and the JSON rules are listed in the [Llama compatibility guide](huggingface_llama_compatibility.md#settings-that-change-the-computation). GPT-2, Mistral, and GPT-OSS config parsing remain unsupported extension paths.
 
 ## PyTorch Compatibility Scope
 

@@ -157,7 +157,7 @@ execution.
 
 Plain RoPE from `rope_theta`, causal mask, position indices `[0, configured_max_tokens)`, GQA layout per existing support matrix, no sliding window, no position reset, no negative positions, single sequence per batch slot.
 
-Any `rope_scaling` value other than absent or `null` is rejected. Any `rope_type` value other than absent or `"default"` is rejected. These rejections apply identically in the Qwen3 config parser.
+Any `rope_scaling` or `rope_parameters` value other than absent or `null` is rejected. Any `rope_type` value other than absent or `"default"` is rejected. These rejections and the [JSON parsing rules](huggingface_llama_compatibility.md#parsing-rules) are shared with the Llama config parser. Unlike Llama, Qwen3 requires `hidden_act`, `attention_bias`, `use_sliding_window`, and `rms_norm_eps` to be present.
 
 ## Precision Assumptions
 

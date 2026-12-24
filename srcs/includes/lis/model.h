@@ -8,6 +8,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Used when a model configuration does not specify rms_norm_eps. */
+#define LIS_DEFAULT_RMS_NORM_EPS 1.0e-5f
+
 #define LIS_MODEL_FUNCTIONAL_MAX_PARAMETERS UINT64_C(10000000000)
 #define LIS_MODEL_MAX_EOS_TOKENS 16
 

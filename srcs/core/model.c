@@ -1,5 +1,6 @@
 #include "lis/model.h"
 
+#include <math.h>
 #include <stdint.h>
 
 const char *lis_model_family_name(lis_model_family family)
@@ -127,7 +128,7 @@ lis_status lis_model_config_validate(const lis_model_config *config)
     if (config->rope_theta <= 0.0f) {
         return LIS_STATUS_INVALID_ARGUMENT;
     }
-    if (config->rms_norm_eps <= 0.0f) {
+    if (!isfinite(config->rms_norm_eps) || config->rms_norm_eps <= 0.0f) {
         return LIS_STATUS_INVALID_ARGUMENT;
     }
     if (!lis_dtype_is_supported(config->weight_dtype)) {

@@ -445,9 +445,9 @@ context and positional semantics contracts as fail-fast, auditable boundaries.
 | C3 | `configured_max_tokens == 0` or `trained_max_tokens == 0` | Rejected / fail-fast | `LIS_STATUS_INVALID_ARGUMENT` |
 | C4 | `config_mode` value other than `LIS_CONTEXT_CONFIG_RUNTIME` | Rejected / fail-fast | `LIS_STATUS_UNSUPPORTED` |
 | C5 | `over_trained_policy` value other than `LIS_CONTEXT_OVER_TRAINED_REJECT` | Rejected / fail-fast | `LIS_STATUS_UNSUPPORTED` |
-| C6 | `rope_scaling` present and non-null (any JSON value including `{}`) | Rejected / fail-fast | `LIS_STATUS_UNSUPPORTED` |
+| C6 | `rope_scaling` or `rope_parameters` present and non-null (any JSON value including `{}`) | Rejected / fail-fast | `LIS_STATUS_UNSUPPORTED` |
 | C7 | `rope_type` present and not `"default"` | Rejected / fail-fast | `LIS_STATUS_UNSUPPORTED` |
-| C8 | `rope_scaling` absent or `null`, `rope_type` absent or `"default"`, `rope_theta` present and finite | Supported | — |
+| C8 | `rope_scaling` and `rope_parameters` absent or `null`, `rope_type` absent or `"default"`, `rope_theta` present and finite | Supported | — |
 | C9 | Prefill `len ≤ configured_max_tokens` | Supported (equality allowed; decode-0 consequence documented) | — |
 | C10 | Prefill `len > configured_max_tokens` | Rejected / fail-fast at batch validation | `LIS_STATUS_LIMIT_EXCEEDED` |
 | C11 | Decode step when any `positions[i] ≥ configured_max_tokens` | Rejected / fail-fast, positions unchanged, no token emitted this step | `LIS_STATUS_LIMIT_EXCEEDED` |
@@ -455,7 +455,7 @@ context and positional semantics contracts as fail-fast, auditable boundaries.
 | C13 | Supported positional semantics: plain RoPE, causal mask, positions `[0, configured_max_tokens)`, GQA layout, no sliding window, no position reset | Supported for Llama 3.x plain-RoPE subset and Qwen3 Dense only | — |
 | C14 | Any long-context extension (YaRN, llama3 rope, linear/dynamic scaling, sliding-window, position interpolation) | Rejected / fail-fast at loader | `LIS_STATUS_UNSUPPORTED` |
 | C15 | Automatic clamping of `configured_max_tokens` to `trained_max_tokens` | Rejected / fail-fast (no clamp; fail and let caller choose) | `LIS_STATUS_LIMIT_EXCEEDED` |
-| C16 | Unknown JSON keys in `config.json` around positional semantics | Accepted with constraints: unknown keys are ignored only if they are neither `rope_scaling` nor `rope_type`; any value on those two keys is validated as above | — |
+| C16 | Unknown JSON keys in `config.json` around positional semantics | Accepted with constraints: unknown keys are ignored only if they are none of `rope_scaling`, `rope_parameters`, and `rope_type`; any value on those keys is validated as above. Only top-level members count | — |
 
 ### Fail-Fast Validation Ordering at Runtime Init
 

@@ -775,9 +775,10 @@ static void lis_cli_report_unsupported_config(const char *path,
     fprintf(stderr,
             "lis: config error: unsupported configuration in %s: "
             "plain RoPE from rope_theta is the only supported positional "
-            "encoding; attention_bias, sliding_window, non-default "
-            "hidden_act, and any non-null rope_scaling or non-default "
-            "rope_type are rejected: %s\n",
+            "encoding; attention_bias, mlp_bias, sliding_window, "
+            "use_sliding_window, non-default hidden_act, and any non-null "
+            "rope_scaling or rope_parameters or non-default rope_type are "
+            "rejected: %s\n",
             path, lis_status_name(status));
 }
 

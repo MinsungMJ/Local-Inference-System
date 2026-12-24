@@ -43,8 +43,10 @@ This document defines the strict, mathematically, and architecturally verified b
 | `configured == 0` or `trained == 0` | `LIS_STATUS_INVALID_ARGUMENT` |
 | `config_mode != LIS_CONTEXT_CONFIG_RUNTIME` | `LIS_STATUS_UNSUPPORTED` |
 | `over_trained_policy != LIS_CONTEXT_OVER_TRAINED_REJECT` | `LIS_STATUS_UNSUPPORTED` |
-| `rope_scaling` present and non-null (including `{}`) | `LIS_STATUS_UNSUPPORTED` |
+| `rope_scaling` or `rope_parameters` present and non-null (including `{}`) | `LIS_STATUS_UNSUPPORTED` |
 | `rope_type` present and not `"default"` | `LIS_STATUS_UNSUPPORTED` |
+
+Llama configs that request another activation, projection biases, or a sliding window are also rejected; see the [settings table](huggingface_llama_compatibility.md#settings-that-change-the-computation).
 
 There is no automatic clamping. No new RoPE variants, no YaRN, no llama3 rope, no sliding-window attention, no position interpolation, no context extension.
 

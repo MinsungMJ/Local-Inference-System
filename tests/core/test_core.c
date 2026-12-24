@@ -10,6 +10,7 @@
 
 #include <float.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -238,6 +239,20 @@ static void test_model_metadata(void)
                   LIS_STATUS_OK);
     expect_size("non eos token",
                 (size_t)lis_model_config_token_is_eos(&config, 1), 0);
+
+    {
+        const float invalid_eps[] = { 0.0f, -1.0e-5f, NAN, INFINITY };
+        size_t index;
+
+        for (index = 0; index < sizeof(invalid_eps) / sizeof(invalid_eps[0]);
+             ++index) {
+            config = valid_llama3_config();
+            config.rms_norm_eps = invalid_eps[index];
+            expect_status("invalid rms_norm_eps",
+                          lis_model_config_validate(&config),
+                          LIS_STATUS_INVALID_ARGUMENT);
+        }
+    }
 
     config = valid_llama3_config();
     config.eos_token_ids[0] = 2;

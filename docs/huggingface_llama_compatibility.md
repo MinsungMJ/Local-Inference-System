@@ -26,6 +26,37 @@ Weight distributions must match standard Llama-decoder architecture mappings:
 - `F16` and `BF16` weights are preserved as native safetensors bytes and promoted to FP32 at compute boundaries. KV-cache storage follows `config.weight_dtype`; K/V are produced in FP32 scratch, converted on cache store, and promoted back to FP32 for attention math.
 - Derived shapes (such as `head_dim` calculated via `hidden_size / num_attention_heads`) are resolved automatically by the generic YAML/JSON parser.
 
+### Settings that change the computation
+
+LIS implements one variant of the Llama block. An omitted member means that
+variant, as it does in HuggingFace. An explicit request for another variant is
+rejected instead of being ignored:
+
+| Member | Accepted | Rejected with `LIS_STATUS_UNSUPPORTED` |
+|---|---|---|
+| `hidden_act` | absent, `"silu"` | any other string |
+| `attention_bias`, `mlp_bias` | absent, `false` | `true` |
+| `sliding_window` | absent, `null` | any number, even if `use_sliding_window` is `false` |
+| `use_sliding_window` | absent, `false` | `true` |
+| `rope_scaling`, `rope_parameters` | absent, `null` | any other value |
+| `rope_type` | absent, `"default"` | any other string |
+
+`rms_norm_eps` defaults to `1e-5` when absent. The configured value is used by
+the attention, MLP, and final norms on every CPU backend. It must be a positive
+number that FP32 can represent: zero, negative, and underflowing values return
+`LIS_STATUS_INVALID_ARGUMENT`, and values above the FP32 range return
+`LIS_STATUS_OVERFLOW`.
+
+### Parsing rules
+
+- Only members of the top-level object are read. The same names inside nested
+  objects or strings have no effect.
+- Malformed JSON, a wrong value type, a repeated member that LIS reads, an
+  escape sequence in a top-level name, and nesting deeper than 64 levels return
+  `LIS_STATUS_FORMAT`.
+- `lis-verify` applies the same table before it starts a run. It also rejects
+  repeated names that LIS does not read.
+
 ## Explicit Name Mapping
 
 HuggingFace safetensors weights (keys) are translated aggressively into generic LIS internal tensor representations. LIS mandates mapping the standard Llama keys correctly into internal layout definitions:
@@ -67,4 +98,4 @@ If `config.json` sets `tie_word_embeddings: true` and `lm_head.weight` is absent
 
 Plain RoPE from `rope_theta`, causal mask, position indices `[0, configured_max_tokens)`, GQA layout per existing support matrix, no sliding window, no position reset, no negative positions, single sequence per batch slot.
 
-Any `rope_scaling` value other than absent or `null` is rejected. Any `rope_type` value other than absent or `"default"` is rejected. A stable CLI diagnostic substring `unsupported configuration` is emitted on rejection, listing all rejected keys including `rope_scaling` and `rope_type`.
+Any `rope_scaling` or `rope_parameters` value other than absent or `null` is rejected. Any `rope_type` value other than absent or `"default"` is rejected. A stable CLI diagnostic substring `unsupported configuration` is emitted on rejection, listing all rejected keys including `rope_scaling` and `rope_type`.

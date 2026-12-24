@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import struct
 from typing import Any, Callable
 
 from .product_contract import canonical_json_bytes, selection_policy_sha256
@@ -263,6 +264,26 @@ class ResolvedModel:
     config: dict[str, Any]
 
 
+def _validate_llama_semantics(config: dict[str, Any]) -> None:
+    """Apply the same rules as lis_validate_llama_semantics in the C loader."""
+    if config.get("hidden_act", "silu") != "silu":
+        raise ModelProfileError("hidden_act is unsupported")
+    for field in ("attention_bias", "mlp_bias", "use_sliding_window"):
+        if config.get(field, False) is not False:
+            raise ModelProfileError(f"{field} is unsupported")
+    if config.get("sliding_window") is not None:
+        raise ModelProfileError("sliding_window is unsupported")
+    eps = config.get("rms_norm_eps", 1e-5)
+    if isinstance(eps, bool) or not isinstance(eps, (int, float)):
+        raise ModelProfileError("rms_norm_eps must be a number")
+    try:
+        value = struct.unpack("<f", struct.pack("<f", eps))[0]
+    except (OverflowError, struct.error) as exc:
+        raise ModelProfileError("rms_norm_eps exceeds the FP32 range") from exc
+    if not 0.0 < value < float("inf"):
+        raise ModelProfileError("rms_norm_eps must be a finite positive FP32 value")
+
+
 def resolve_model(model: Path, profile: ModelExecutionProfile) -> ResolvedModel:
     directory = _validate_no_symlink_components(Path(model))
     try:
@@ -287,10 +308,12 @@ def resolve_model(model: Path, profile: ModelExecutionProfile) -> ResolvedModel:
         or architectures[0] not in constraints["allowed_architectures"]
     ):
         raise ModelProfileError("model architecture is unsupported")
-    if "rope_scaling" in config and config["rope_scaling"] is not None:
-        raise ModelProfileError("scaled RoPE is unsupported")
+    for field in ("rope_scaling", "rope_parameters"):
+        if config.get(field) is not None:
+            raise ModelProfileError("scaled RoPE is unsupported")
     if config.get("rope_type", "default") != "default":
         raise ModelProfileError("non-default RoPE is unsupported")
+    _validate_llama_semantics(config)
     if config.get("torch_dtype") not in constraints["allowed_dtypes"]:
         raise ModelProfileError("model dtype is unsupported")
     maximum = _positive_int(config.get("max_position_embeddings"), "max_position_embeddings")

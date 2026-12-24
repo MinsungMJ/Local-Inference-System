@@ -455,6 +455,182 @@ static void test_llama_config_parser(void)
                 metadata.config.head_dim, 128);
 }
 
+/* Required fields only; each case adds members before and after them. */
+#define LLAMA_CONFIG_FIELDS \
+    "\"model_type\":\"llama\",\"num_hidden_layers\":2," \
+    "\"hidden_size\":128,\"intermediate_size\":256," \
+    "\"num_attention_heads\":4,\"num_key_value_heads\":2," \
+    "\"head_dim\":32,\"vocab_size\":32000,\"rope_theta\":500000.0," \
+    "\"torch_dtype\":\"float16\",\"max_position_embeddings\":8192"
+
+#define QWEN3_CONFIG_FIELDS \
+    "\"architectures\":[\"Qwen3ForCausalLM\"],\"model_type\":\"qwen3\"," \
+    "\"num_hidden_layers\":2,\"hidden_size\":128," \
+    "\"intermediate_size\":256,\"num_attention_heads\":4," \
+    "\"num_key_value_heads\":2,\"head_dim\":32,\"vocab_size\":32000," \
+    "\"rope_theta\":1000000.0,\"rms_norm_eps\":1e-06," \
+    "\"torch_dtype\":\"bfloat16\",\"max_position_embeddings\":8192," \
+    "\"hidden_act\":\"silu\",\"attention_bias\":false," \
+    "\"use_sliding_window\":false"
+
+typedef struct {
+    const char *before;
+    const char *after;
+    lis_status expected;
+} config_case;
+
+static void run_config_cases(const char *family, const char *fields,
+                             const config_case *cases, size_t count)
+{
+    size_t index;
+
+    for (index = 0; index < count; ++index) {
+        char json[2048];
+        char label[320];
+        lis_model_metadata metadata = { 0 };
+
+        snprintf(json, sizeof(json), "{%s%s%s}", cases[index].before, fields,
+                 cases[index].after);
+        snprintf(label, sizeof(label), "%s config [%s ... %s]", family,
+                 cases[index].before, cases[index].after);
+        expect_status(label,
+                      lis_loader_parse_hf_config_json(json, strlen(json),
+                                                      &metadata),
+                      cases[index].expected);
+    }
+}
+
+static void test_config_semantics(void)
+{
+    static const config_case llama_cases[] = {
+        { "", "", LIS_STATUS_OK },
+        { "", ",\"hidden_act\":\"silu\"", LIS_STATUS_OK },
+        { "", ",\"hidden_act\":\"gelu\"", LIS_STATUS_UNSUPPORTED },
+        { "", ",\"hidden_act\":\"an_activation_name_longer_than_32_bytes\"",
+          LIS_STATUS_UNSUPPORTED },
+        { "", ",\"hidden_act\":null", LIS_STATUS_FORMAT },
+        { "", ",\"hidden_act\":1", LIS_STATUS_FORMAT },
+        { "", ",\"attention_bias\":false,\"mlp_bias\":false", LIS_STATUS_OK },
+        { "", ",\"attention_bias\":true", LIS_STATUS_UNSUPPORTED },
+        { "", ",\"mlp_bias\":true", LIS_STATUS_UNSUPPORTED },
+        { "", ",\"mlp_bias\":\"false\"", LIS_STATUS_FORMAT },
+        { "", ",\"attention_bias\":null", LIS_STATUS_FORMAT },
+        { "", ",\"sliding_window\":null", LIS_STATUS_OK },
+        { "", ",\"use_sliding_window\":false", LIS_STATUS_OK },
+        { "", ",\"sliding_window\":4096", LIS_STATUS_UNSUPPORTED },
+        { "", ",\"use_sliding_window\":true", LIS_STATUS_UNSUPPORTED },
+        { "", ",\"sliding_window\":4096,\"use_sliding_window\":false",
+          LIS_STATUS_UNSUPPORTED },
+        { "", ",\"sliding_window\":\"4096\"", LIS_STATUS_FORMAT },
+        { "", ",\"rope_parameters\":null", LIS_STATUS_OK },
+        { "", ",\"rope_parameters\":{\"rope_type\":\"llama3\"}",
+          LIS_STATUS_UNSUPPORTED },
+        { "", ",\"rms_norm_eps\":1.0", LIS_STATUS_OK },
+        { "", ",\"rms_norm_eps\":1", LIS_STATUS_OK },
+        { "", ",\"rms_norm_eps\":0", LIS_STATUS_INVALID_ARGUMENT },
+        { "", ",\"rms_norm_eps\":-1e-05", LIS_STATUS_INVALID_ARGUMENT },
+        { "", ",\"rms_norm_eps\":1e-60", LIS_STATUS_INVALID_ARGUMENT },
+        { "", ",\"rms_norm_eps\":1e60", LIS_STATUS_OVERFLOW },
+        { "", ",\"rms_norm_eps\":1e999", LIS_STATUS_OVERFLOW },
+        { "", ",\"rms_norm_eps\":\"1e-05\"", LIS_STATUS_FORMAT },
+        { "", ",\"rms_norm_eps\":null", LIS_STATUS_FORMAT },
+        { "", ",\"rms_norm_eps\":1e-05x", LIS_STATUS_FORMAT },
+        { "", ",\"rms_norm_eps\":NaN", LIS_STATUS_FORMAT },
+        { "", ",\"tie_word_embeddings\":true", LIS_STATUS_OK },
+        { "", ",\"tie_word_embeddings\":truely", LIS_STATUS_FORMAT },
+        { "", ",\"eos_token_id\":[1, 2]", LIS_STATUS_OK },
+        { "", ",\"eos_token_id\":[1, 2.5]", LIS_STATUS_FORMAT },
+        { "", ",\"eos_token_id\":1.5", LIS_STATUS_FORMAT },
+        { "", ",\"eos_token_id\":[]", LIS_STATUS_FORMAT },
+        { "", ",\"eos_token_id\":99999999999999999999999",
+          LIS_STATUS_OVERFLOW }
+    };
+    /* Only members of the top-level object count, wherever others appear. */
+    static const config_case structure_cases[] = {
+        { "\"nested\":{\"hidden_act\":\"gelu\",\"vocab_size\":1},", "",
+          LIS_STATUS_OK },
+        { "", ",\"nested\":[{\"hidden_act\":\"gelu\",\"vocab_size\":1}]",
+          LIS_STATUS_OK },
+        { "\"nested\":{\"hidden_act\":\"silu\"},", ",\"hidden_act\":\"gelu\"",
+          LIS_STATUS_UNSUPPORTED },
+        { "\"note\":\"hidden_act\",", ",\"hidden_act\":\"gelu\"",
+          LIS_STATUS_UNSUPPORTED },
+        { "\"note\":\"\\\"hidden_act\\\":\\\"gelu\\\"\",", "", LIS_STATUS_OK },
+        { "\"vocab_size\":5,", "", LIS_STATUS_FORMAT },
+        { "\"hidden_act\":\"silu\",", ",\"hidden_act\":\"gelu\"",
+          LIS_STATUS_FORMAT },
+        { "\"hidden\\u005fact\":\"gelu\",", "", LIS_STATUS_FORMAT },
+        { "", ",", LIS_STATUS_FORMAT },
+        { "", ",\"x\":[1,]", LIS_STATUS_FORMAT },
+        { "", ",\"x\":{\"y\":[1,{\"z\":null}]", LIS_STATUS_FORMAT },
+        { "", ",\"x\":01", LIS_STATUS_FORMAT },
+        { "", ",\"x\":-0.5e+3", LIS_STATUS_OK },
+        { "", ",\"x\":1.", LIS_STATUS_FORMAT },
+        { "", ",\"x\":\"\\q\"", LIS_STATUS_FORMAT },
+        { "", ",\"x\":\"\\u12g4\"", LIS_STATUS_FORMAT },
+        { "", ",\"x\":\"a\nb\"", LIS_STATUS_FORMAT },
+        { "", "} {\"x\":1", LIS_STATUS_FORMAT }
+    };
+    static const char json[] = "{" LLAMA_CONFIG_FIELDS "}";
+    lis_model_metadata metadata = { 0 };
+    char deep[2048];
+    size_t length;
+    size_t depth;
+
+    run_config_cases("llama", LLAMA_CONFIG_FIELDS, llama_cases,
+                     sizeof(llama_cases) / sizeof(llama_cases[0]));
+    run_config_cases("llama", LLAMA_CONFIG_FIELDS, structure_cases,
+                     sizeof(structure_cases) / sizeof(structure_cases[0]));
+    run_config_cases("qwen3", QWEN3_CONFIG_FIELDS ",\"x\":0",
+                     (const config_case[]){
+                         { "", "", LIS_STATUS_OK },
+                         { "\"nested\":{\"hidden_act\":\"gelu\"},", "",
+                           LIS_STATUS_OK },
+                         { "\"nested\":{\"rope_type\":\"llama3\"},", "",
+                           LIS_STATUS_OK },
+                         { "", ",\"rope_parameters\":{\"rope_type\":\"yarn\"}",
+                           LIS_STATUS_UNSUPPORTED },
+                         { "", ",\"hidden_act\":\"silu\"",
+                           LIS_STATUS_FORMAT }
+                     }, 5);
+
+    for (length = 1; length + 1U < sizeof(json); ++length) {
+        expect_status("truncated config",
+                      lis_loader_parse_hf_config_json(json, length, &metadata),
+                      LIS_STATUS_FORMAT);
+    }
+
+    /* Nesting is bounded, so hostile input cannot exhaust the stack. */
+    for (depth = 60; depth <= 800; depth += 740) {
+        length = (size_t)snprintf(deep, sizeof(deep), "{%s,\"x\":",
+                                  LLAMA_CONFIG_FIELDS);
+        memset(deep + length, '[', depth);
+        memset(deep + length + depth, ']', depth);
+        length += 2U * depth;
+        deep[length++] = '}';
+        expect_status("nested config",
+                      lis_loader_parse_hf_config_json(deep, length, &metadata),
+                      depth == 60U ? LIS_STATUS_OK : LIS_STATUS_FORMAT);
+    }
+
+    expect_status("explicit eps",
+                  lis_loader_parse_hf_config_json(
+                      "{" LLAMA_CONFIG_FIELDS ",\"rms_norm_eps\":0.25}",
+                      strlen("{" LLAMA_CONFIG_FIELDS
+                             ",\"rms_norm_eps\":0.25}"),
+                      &metadata),
+                  LIS_STATUS_OK);
+    expect_size("explicit eps value",
+                (size_t)(metadata.config.rms_norm_eps * 4.0f), 1);
+    expect_status("omitted eps",
+                  lis_loader_parse_hf_config_json(json, strlen(json),
+                                                  &metadata),
+                  LIS_STATUS_OK);
+    expect_size("omitted eps value",
+                (size_t)(metadata.config.rms_norm_eps ==
+                         LIS_DEFAULT_RMS_NORM_EPS), 1);
+}
+
 static lis_status write_text_file(const char *path, const char *text)
 {
     FILE *fp = fopen(path, "wb");
@@ -1452,6 +1628,7 @@ int main(void)
     test_malformed_and_unsupported_safetensors();
     test_unsupported_pytorch_path();
     test_llama_config_parser();
+    test_config_semantics();
     test_qwen3_config_parser();
     test_hf_local_import();
     test_hf_local_import_rejections();

@@ -28,7 +28,9 @@ This document describes major subsystem responsibilities at design level. It is 
   `configured > trained` → `LIS_STATUS_LIMIT_EXCEEDED`; otherwise →
   `LIS_STATUS_OK`.
 - `config_mode` has exactly one permitted value (`LIS_CONTEXT_CONFIG_RUNTIME`) and `over_trained_policy` has exactly one permitted value (`LIS_CONTEXT_OVER_TRAINED_REJECT`). Any other value is rejected; they are not placeholders for future variants.
-- The RoPE / rope-scaling validator in both Llama and Qwen3 config parsers rejects any non-null `rope_scaling` value (including `{}`) and any non-default `rope_type` with `LIS_STATUS_UNSUPPORTED`.
+- The RoPE / rope-scaling validator in both Llama and Qwen3 config parsers rejects any non-null `rope_scaling` or `rope_parameters` value (including `{}`) and any non-default `rope_type` with `LIS_STATUS_UNSUPPORTED`.
+- `config.json` lookups in `srcs/loader/config.c` scan the whole top-level object without allocating. They return a value only when the document is well formed and the member appears once; integers never pass through a `double`.
+- `lis_model_config_validate` requires a finite, positive `rms_norm_eps`, including for configs built in code.
 
 **Extension Points:**
 
