@@ -152,6 +152,9 @@ format.
 - Execution buffer set.
 - Runtime phase enum for ready, prefilled, and decoding states.
 - Thread pool: owned by runtime context, created at init, destroyed at cleanup.
+  `lis_thread_pool_init` publishes the pool only after every worker has started.
+  `lis_thread_pool_destroy` and `lis_runtime_destroy` return a status;
+  `LIS_STATUS_CLEANUP_FAILED` requires the process to terminate.
 
 **Extension Points:**
 

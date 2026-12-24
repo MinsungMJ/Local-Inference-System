@@ -3234,7 +3234,10 @@ out:
             status = LIS_STATUS_INVALID_ARGUMENT;
         }
     }
-    lis_runtime_destroy(&runtime);
+    if (lis_runtime_destroy(&runtime) != LIS_STATUS_OK) {
+        fprintf(stderr, "lis: runtime error: worker cleanup failed\n");
+        status = LIS_STATUS_CLEANUP_FAILED;
+    }
     lis_token_id_batch_destroy(&batch);
     if (has_tokenizer) {
         lis_tokenizer_destroy(&tokenizer);

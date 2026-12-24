@@ -109,7 +109,8 @@ lis_status lis_runtime_options_init(lis_runtime_options *options,
                                     size_t batch_size);
 lis_status lis_runtime_init(lis_runtime_context *runtime,
                             const lis_runtime_options *options);
-void lis_runtime_destroy(lis_runtime_context *runtime);
+/* A CLEANUP_FAILED result requires process termination, as for pool teardown. */
+lis_status lis_runtime_destroy(lis_runtime_context *runtime);
 lis_status lis_runtime_prefill(lis_runtime_context *runtime,
                                const size_t *sequence_lengths,
                                size_t sequence_count);

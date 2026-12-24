@@ -29,6 +29,8 @@ const char *lis_status_name(lis_status status)
         return "NO_MEMORY";
     case LIS_STATUS_BAD_STATE:
         return "BAD_STATE";
+    case LIS_STATUS_CLEANUP_FAILED:
+        return "CLEANUP_FAILED";
     }
 
     return "UNKNOWN_STATUS";

@@ -268,16 +268,19 @@ lis_status lis_runtime_init(lis_runtime_context *runtime,
     return LIS_STATUS_OK;
 }
 
-void lis_runtime_destroy(lis_runtime_context *runtime)
+lis_status lis_runtime_destroy(lis_runtime_context *runtime)
 {
+    lis_status status;
+
     if (runtime == NULL) {
-        return;
+        return LIS_STATUS_OK;
     }
 
-    lis_thread_pool_destroy(&runtime->pool);
+    status = lis_thread_pool_destroy(&runtime->pool);
     lis_kv_cache_destroy(&runtime->kv_cache);
     lis_static_batch_destroy(&runtime->batch);
     memset(runtime, 0, sizeof(*runtime));
+    return status;
 }
 
 lis_status lis_runtime_prefill(lis_runtime_context *runtime,

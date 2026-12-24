@@ -1,12 +1,19 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "lis/backend.h"
 #include "lis/runtime.h"
 #include "lis/thread_pool.h"
 #include "lis/status.h"
 
+#include <errno.h>
+#include <pthread.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static int g_failures;
 
@@ -39,6 +46,84 @@ static void expect_float(const char *name, float actual, float expected)
 }
 
 /* --- Thread pool lifecycle and dispatch --- */
+
+/* Only the parent of the worker threads calls these functions. Each fault
+ * case runs in a fresh process, before the regular multithreaded tests. */
+enum fault_site { NONE, ALLOC, MUTEX, COND, CREATE, JOIN };
+static struct {
+    enum fault_site site;
+    size_t nth, calls;
+    size_t mutexes, conds, starts, joins;
+    pthread_t unjoined;
+} fault;
+
+static int fail_here(enum fault_site site)
+{
+    return fault.site == site && ++fault.calls == fault.nth;
+}
+
+void *__real_calloc(size_t count, size_t size);
+int __real_pthread_mutex_init(pthread_mutex_t *, const pthread_mutexattr_t *);
+int __real_pthread_mutex_destroy(pthread_mutex_t *);
+int __real_pthread_cond_init(pthread_cond_t *, const pthread_condattr_t *);
+int __real_pthread_cond_destroy(pthread_cond_t *);
+int __real_pthread_create(pthread_t *, const pthread_attr_t *,
+                          void *(*fn)(void *), void *);
+int __real_pthread_join(pthread_t thread, void **result);
+
+void *__wrap_calloc(size_t count, size_t size)
+{
+    return fail_here(ALLOC) ? NULL : __real_calloc(count, size);
+}
+
+int __wrap_pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr)
+{
+    int rc = fail_here(MUTEX) ? ENOMEM : __real_pthread_mutex_init(mutex, attr);
+    if (rc == 0) ++fault.mutexes;
+    return rc;
+}
+
+int __wrap_pthread_mutex_destroy(pthread_mutex_t *mutex)
+{
+    int rc = __real_pthread_mutex_destroy(mutex);
+    if (rc == 0) --fault.mutexes;
+    return rc;
+}
+
+int __wrap_pthread_cond_init(pthread_cond_t *cond, const pthread_condattr_t *attr)
+{
+    int rc = fail_here(COND) ? ENOMEM : __real_pthread_cond_init(cond, attr);
+    if (rc == 0) ++fault.conds;
+    return rc;
+}
+
+int __wrap_pthread_cond_destroy(pthread_cond_t *cond)
+{
+    int rc = __real_pthread_cond_destroy(cond);
+    if (rc == 0) --fault.conds;
+    return rc;
+}
+
+int __wrap_pthread_create(pthread_t *id, const pthread_attr_t *attr,
+                          void *(*fn)(void *), void *arg)
+{
+    int rc = fail_here(CREATE) ? EAGAIN : __real_pthread_create(id, attr, fn, arg);
+    if (rc == 0) ++fault.starts;
+    return rc;
+}
+
+int __wrap_pthread_join(pthread_t thread, void **result)
+{
+    int rc;
+
+    if (fail_here(JOIN)) {
+        fault.unjoined = thread;
+        return EINVAL;
+    }
+    rc = __real_pthread_join(thread, result);
+    if (rc == 0) ++fault.joins;
+    return rc;
+}
 
 static void test_pool_init_destroy_single(void)
 {
@@ -198,6 +283,35 @@ static void test_pool_dispatch_multiple_rounds(void)
     lis_thread_pool_destroy(&pool);
 }
 
+static void test_pool_dispatch_boundaries(void)
+{
+    const size_t totals[] = { 0, 1, 2, 3, 4, 9 };
+    size_t threads;
+
+    for (threads = 1; threads <= 4; threads *= 2) {
+        lis_thread_pool *pool = NULL;
+        size_t i;
+
+        expect_status("boundary pool", lis_thread_pool_init(&pool, threads),
+                      LIS_STATUS_OK);
+        for (i = 0; i < sizeof(totals) / sizeof(totals[0]); ++i) {
+            float values[10] = { 0 };
+            add_one_ctx ctx = { .values = values };
+            size_t j;
+
+            expect_status("boundary dispatch",
+                          lis_thread_pool_dispatch(pool, totals[i], add_one_work,
+                                                   &ctx), LIS_STATUS_OK);
+            for (j = 0; j < sizeof(values) / sizeof(values[0]); ++j) {
+                expect_float("visited exactly once", values[j],
+                             j < totals[i] ? 1.0f : 0.0f);
+            }
+        }
+        expect_status("boundary shutdown", lis_thread_pool_destroy(&pool),
+                      LIS_STATUS_OK);
+    }
+}
+
 /* --- Runtime thread pool integration --- */
 
 static lis_model_metadata valid_metadata(void)
@@ -240,6 +354,106 @@ static void test_runtime_init_thread_count_default(void)
     expect_size("runtime pool threads",
                 lis_thread_pool_thread_count(runtime.pool), 1);
     lis_runtime_destroy(&runtime);
+}
+
+static void check_startup_failure(enum fault_site site, size_t nth,
+                                  size_t started, lis_status expected)
+{
+    lis_thread_pool *pool = NULL;
+    lis_model_metadata metadata = valid_metadata();
+    lis_runtime_context runtime = { 0 };
+    lis_runtime_options options = { 0 };
+
+    fault.site = site;
+    fault.nth = nth;
+    if (site == JOIN) {
+        expect_status("setup for failed join", lis_thread_pool_init(&runtime.pool, 4),
+                      LIS_STATUS_OK);
+        expect_status("join failure propagated", lis_runtime_destroy(&runtime),
+                      expected);
+        expect_size("other workers joined", fault.joins, started - 1);
+        expect_size("unjoined mutex retained", fault.mutexes, 1);
+        expect_size("unjoined conditions retained", fault.conds, 2);
+        if (fault.calls >= nth) {
+            expect_size("test reaped unjoined worker",
+                        __real_pthread_join(fault.unjoined, NULL), 0);
+        }
+        /* The pool's worker array must remain live on an unconfirmed join.
+         * The only safe production response is to stop the process. */
+        _exit(g_failures ? 1 : 0);
+    }
+    expect_status("failed pool init", lis_thread_pool_init(&pool, 4), expected);
+    expect_size("no partial pool", pool != NULL, 0);
+    expect_size("worker starts", fault.starts, started);
+    expect_size("worker joins", fault.joins, started);
+    expect_size("mutex balance", fault.mutexes, 0);
+    expect_size("cond balance", fault.conds, 0);
+
+    if (site == CREATE && nth == 2) {
+        expect_status("runtime options",
+                      lis_runtime_options_init(&options, &metadata,
+                                               lis_backend_cpu_reference(), 1),
+                      LIS_STATUS_OK);
+        options.thread_count = 4;
+        fault.calls = 0;
+        expect_status("runtime startup failure", lis_runtime_init(&runtime, &options),
+                      LIS_STATUS_BAD_STATE);
+        expect_size("runtime not published", runtime.pool != NULL ||
+                    runtime.batch.positions != NULL || runtime.kv_cache.keys != NULL ||
+                    runtime.kv_cache.values != NULL || runtime.phase != 0, 0);
+        expect_size("runtime worker balance", fault.joins, fault.starts);
+    }
+    fault.site = NONE;
+    test_pool_dispatch_multiple_rounds();
+    expect_size("workers after recovery", fault.joins, fault.starts);
+    expect_size("mutexes after recovery", fault.mutexes, 0);
+    expect_size("conditions after recovery", fault.conds, 0);
+}
+
+static void test_startup_failures(void)
+{
+    static const struct {
+        enum fault_site site;
+        size_t nth, started;
+        lis_status expected;
+    } cases[] = {
+        { ALLOC, 1, 0, LIS_STATUS_NO_MEMORY },
+        { ALLOC, 2, 0, LIS_STATUS_NO_MEMORY },
+        { MUTEX, 2, 1, LIS_STATUS_NO_MEMORY },
+        { COND, 3, 1, LIS_STATUS_NO_MEMORY },
+        { COND, 4, 1, LIS_STATUS_NO_MEMORY },
+        { CREATE, 1, 0, LIS_STATUS_BAD_STATE },
+        { CREATE, 2, 1, LIS_STATUS_BAD_STATE },
+        { CREATE, 4, 3, LIS_STATUS_BAD_STATE },
+        { JOIN, 2, 4, LIS_STATUS_CLEANUP_FAILED }
+    };
+    lis_thread_pool *pool = NULL;
+    size_t i;
+
+    expect_status("worker allocation overflow", lis_thread_pool_init(&pool, SIZE_MAX),
+                  LIS_STATUS_OVERFLOW);
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        pid_t pid = fork();
+        int status;
+
+        if (pid == 0) {
+            g_failures = 0;
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+            alarm(10);
+#else
+            alarm(2);
+#endif
+            check_startup_failure(cases[i].site, cases[i].nth,
+                                  cases[i].started, cases[i].expected);
+            alarm(0);
+            exit(g_failures ? 1 : 0);
+        }
+        if (pid < 0 || waitpid(pid, &status, 0) != pid ||
+            !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+            fprintf(stderr, "startup failure case %zu failed or timed out\n", i);
+            ++g_failures;
+        }
+    }
 }
 
 static void test_runtime_init_thread_count_multi(void)
@@ -502,6 +716,7 @@ static void test_llama_forward_threads_4_identical(void)
 
 int main(void)
 {
+    test_startup_failures();
     /* Thread pool lifecycle and dispatch */
     test_pool_init_destroy_single();
     test_pool_init_destroy_multi();
@@ -513,6 +728,7 @@ int main(void)
     test_pool_dispatch_total_less_than_threads();
     test_pool_dispatch_zero_total();
     test_pool_dispatch_multiple_rounds();
+    test_pool_dispatch_boundaries();
 
     /* Runtime thread pool integration */
     test_runtime_init_thread_count_default();

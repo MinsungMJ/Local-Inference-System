@@ -1,8 +1,9 @@
 #include "lis/thread_pool.h"
 
+#include <errno.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
-#include <string.h>
 
 typedef struct {
     lis_work_fn work_fn;
@@ -52,29 +53,66 @@ static void *lis_worker_loop(void *arg)
     return NULL;
 }
 
-static void lis_worker_init(lis_worker *worker)
+/* Undo only the completed steps of the current worker. Earlier workers
+ * belong to the pool and remain independently joinable. */
+static lis_status lis_worker_start(lis_worker *worker)
 {
-    memset(worker, 0, sizeof(*worker));
-    pthread_mutex_init(&worker->mutex, NULL);
-    pthread_cond_init(&worker->cond_work, NULL);
-    pthread_cond_init(&worker->cond_done, NULL);
+    int rc = pthread_mutex_init(&worker->mutex, NULL);
+    int cleanup_failed = 0;
+
+    if (rc != 0) goto failed;
+    rc = pthread_cond_init(&worker->cond_work, NULL);
+    if (rc != 0) goto destroy_mutex;
+    rc = pthread_cond_init(&worker->cond_done, NULL);
+    if (rc != 0) goto destroy_work;
+    rc = pthread_create(&worker->thread, NULL, lis_worker_loop, worker);
+    if (rc == 0) return LIS_STATUS_OK;
+
+    cleanup_failed = pthread_cond_destroy(&worker->cond_done) != 0;
+destroy_work:
+    cleanup_failed |= pthread_cond_destroy(&worker->cond_work) != 0;
+destroy_mutex:
+    cleanup_failed |= pthread_mutex_destroy(&worker->mutex) != 0;
+failed:
+    if (cleanup_failed) return LIS_STATUS_CLEANUP_FAILED;
+    return rc == ENOMEM ? LIS_STATUS_NO_MEMORY : LIS_STATUS_BAD_STATE;
 }
 
-static void lis_worker_start(lis_worker *worker)
+static lis_status lis_worker_shutdown(lis_worker *worker)
 {
-    pthread_create(&worker->thread, NULL, lis_worker_loop, worker);
-}
+    int failed;
 
-static void lis_worker_shutdown(lis_worker *worker)
-{
-    pthread_mutex_lock(&worker->mutex);
+    if (pthread_mutex_lock(&worker->mutex) != 0) {
+        return LIS_STATUS_CLEANUP_FAILED;
+    }
     worker->shutdown = 1;
-    pthread_cond_signal(&worker->cond_work);
-    pthread_mutex_unlock(&worker->mutex);
-    pthread_join(worker->thread, NULL);
-    pthread_mutex_destroy(&worker->mutex);
-    pthread_cond_destroy(&worker->cond_work);
-    pthread_cond_destroy(&worker->cond_done);
+    failed = pthread_cond_signal(&worker->cond_work) != 0;
+    failed |= pthread_mutex_unlock(&worker->mutex) != 0;
+    if (failed || pthread_join(worker->thread, NULL) != 0) {
+        return LIS_STATUS_CLEANUP_FAILED;
+    }
+    failed = pthread_cond_destroy(&worker->cond_done) != 0;
+    failed |= pthread_cond_destroy(&worker->cond_work) != 0;
+    failed |= pthread_mutex_destroy(&worker->mutex) != 0;
+    return failed ? LIS_STATUS_CLEANUP_FAILED : LIS_STATUS_OK;
+}
+
+static lis_status lis_pool_release(lis_thread_pool *pool, lis_status status)
+{
+    if (pool->workers != NULL) {
+        while (pool->thread_count != 0) {
+            lis_worker *worker = &pool->workers[--pool->thread_count];
+            if (lis_worker_shutdown(worker) != LIS_STATUS_OK) {
+                status = LIS_STATUS_CLEANUP_FAILED;
+            }
+        }
+        /* An unjoined worker may still reference this array. */
+        if (status != LIS_STATUS_CLEANUP_FAILED) {
+            free(pool->workers);
+        }
+    }
+    free(pool);
+    return status;
 }
 
 static void lis_worker_submit(lis_worker *worker, const lis_work_item *item)
@@ -99,59 +137,57 @@ lis_status lis_thread_pool_init(lis_thread_pool **out_pool,
                                 size_t thread_count)
 {
     lis_thread_pool *pool = NULL;
-    size_t index;
 
-    if (out_pool == NULL || thread_count == 0) {
+    if (out_pool == NULL) {
         return LIS_STATUS_INVALID_ARGUMENT;
     }
     *out_pool = NULL;
+    if (thread_count == 0) {
+        return LIS_STATUS_INVALID_ARGUMENT;
+    }
+    if (thread_count > SIZE_MAX / sizeof(lis_worker)) {
+        return LIS_STATUS_OVERFLOW;
+    }
 
-    pool = malloc(sizeof(*pool));
+    pool = calloc(1, sizeof(*pool));
     if (pool == NULL) {
         return LIS_STATUS_NO_MEMORY;
     }
-    memset(pool, 0, sizeof(*pool));
-    pool->thread_count = thread_count;
-
     if (thread_count == 1) {
+        pool->thread_count = 1;
         pool->workers = NULL;
         *out_pool = pool;
         return LIS_STATUS_OK;
     }
 
-    pool->workers = malloc(thread_count * sizeof(*pool->workers));
+    pool->workers = calloc(thread_count, sizeof(*pool->workers));
     if (pool->workers == NULL) {
         free(pool);
         return LIS_STATUS_NO_MEMORY;
     }
-    for (index = 0; index < thread_count; ++index) {
-        lis_worker_init(&pool->workers[index]);
-    }
-    for (index = 0; index < thread_count; ++index) {
-        lis_worker_start(&pool->workers[index]);
+    while (pool->thread_count < thread_count) {
+        lis_status status = lis_worker_start(&pool->workers[pool->thread_count]);
+
+        if (status != LIS_STATUS_OK) {
+            return lis_pool_release(pool, status);
+        }
+        ++pool->thread_count;
     }
 
     *out_pool = pool;
     return LIS_STATUS_OK;
 }
 
-void lis_thread_pool_destroy(lis_thread_pool **pool)
+lis_status lis_thread_pool_destroy(lis_thread_pool **pool)
 {
-    lis_thread_pool *p = NULL;
-    size_t index;
+    lis_thread_pool *p;
 
     if (pool == NULL || *pool == NULL) {
-        return;
+        return LIS_STATUS_OK;
     }
     p = *pool;
-    if (p->workers != NULL) {
-        for (index = 0; index < p->thread_count; ++index) {
-            lis_worker_shutdown(&p->workers[index]);
-        }
-        free(p->workers);
-    }
-    free(p);
     *pool = NULL;
+    return lis_pool_release(p, LIS_STATUS_OK);
 }
 
 lis_status lis_thread_pool_dispatch(lis_thread_pool *pool, size_t total,

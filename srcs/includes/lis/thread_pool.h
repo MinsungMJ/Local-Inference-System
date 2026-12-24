@@ -19,6 +19,8 @@ typedef void (*lis_work_fn)(size_t start, size_t count, void *context);
  * When thread_count == 1, a lightweight stub is created that executes
  * work inline in the calling thread with zero dispatch overhead.
  * thread_count must be >= 1.
+ * On failure *out_pool is NULL. CLEANUP_FAILED requires stopping the
+ * process because a worker or synchronization resource may still exist.
  * Caller owns the returned pool and must call lis_thread_pool_destroy.
  */
 lis_status lis_thread_pool_init(lis_thread_pool **out_pool,
@@ -26,9 +28,10 @@ lis_status lis_thread_pool_init(lis_thread_pool **out_pool,
 
 /*
  * Destroy a thread pool, joining all worker threads and freeing resources.
- * Safe to call with NULL or a pointer to NULL.
+ * Safe to call with NULL or a pointer to NULL. Call only after dispatch
+ * returns. Consumes the handle even on CLEANUP_FAILED (see above).
  */
-void lis_thread_pool_destroy(lis_thread_pool **pool);
+lis_status lis_thread_pool_destroy(lis_thread_pool **pool);
 
 /*
  * Dispatch work across pool threads using fork-join semantics.

@@ -474,6 +474,14 @@ context and positional semantics contracts as fail-fast, auditable boundaries.
 5. KV cache allocation
 6. Thread pool initialization
 
+If a worker cannot be started, thread pool initialization stops and joins the
+workers already started, and `lis_runtime_init` releases the KV cache and batch
+and returns an error: `LIS_STATUS_OVERFLOW` for an unrepresentable thread count,
+`LIS_STATUS_NO_MEMORY` for an allocation failure, and `LIS_STATUS_BAD_STATE`
+for other startup failures. LIS does not fall back to fewer threads.
+`LIS_STATUS_CLEANUP_FAILED` means that a worker or synchronization object could
+not be confirmed as released; the process must then terminate.
+
 A context or positional policy failure must surface before any mutable runtime state is allocated.
 
 ### Supported Positional Semantics Per Family
