@@ -391,6 +391,7 @@ static lis_status lis_json_parse_object(lis_json_parser *p,
         lis_json_skip_ws(p);
         status = lis_json_parse_value_r(p, &values[count]);
         if (status != LIS_STATUS_OK) {
+            free(key);
             goto fail;
         }
         ++count;
