@@ -68,7 +68,7 @@ static void lis_rms_norm_scale_work(size_t start, size_t count, void *context)
 
 void lis_rms_norm_reference(const float *input,
                             const lis_loaded_tensor *weight,
-                            size_t hidden_size, float *out,
+                            size_t hidden_size, float eps, float *out,
                             lis_thread_pool *pool)
 {
     float mean_square = 0.0f;
@@ -83,7 +83,7 @@ void lis_rms_norm_reference(const float *input,
 
     ctx.input = input;
     ctx.weight = weight;
-    ctx.scale = 1.0f / sqrtf(mean_square + 1.0e-5f);
+    ctx.scale = 1.0f / sqrtf(mean_square + eps);
     ctx.out = out;
     lis_thread_pool_dispatch(pool, hidden_size, lis_rms_norm_scale_work, &ctx);
 }

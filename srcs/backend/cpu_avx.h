@@ -28,7 +28,8 @@ void lis_residual_add_avx2(float *hidden, const float *other,
                            size_t hidden_size);
 
 void lis_rms_norm_avx2(const float *input, const lis_loaded_tensor *weight,
-                       size_t hidden_size, float *out, lis_thread_pool *pool);
+                       size_t hidden_size, float eps, float *out,
+                       lis_thread_pool *pool);
 
 void lis_swiglu_avx2(const float *gate, const float *up,
                      size_t intermediate_size, float *out,

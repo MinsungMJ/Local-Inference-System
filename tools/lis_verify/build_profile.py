@@ -1,11 +1,15 @@
 """LIS build calibration profile — the checked-in encoding of F1/F3 facts.
 
-These facts are not recoverable from any run artifact: the repetition-penalty
-constant (``LIS_CLI_REPETITION_PENALTY = 1.2f``) and the always-on structural
-suppression live only in C source, and ``rms_norm_eps`` runtime binding is
-family-specific (Qwen3 binds it, the Llama path hard-codes ``1.0e-5f``). Pass 0
-therefore reads them from a checked-in profile and corroborates with the
-optional ``decode_trace`` when present.
+The repetition-penalty constant (``LIS_CLI_REPETITION_PENALTY = 1.2f``) and the
+always-on structural suppression live only in C source, so Pass 0 reads them
+from a checked-in profile and corroborates with the optional ``decode_trace``
+when present.
+
+``rms_norm_eps`` runtime binding is family-specific: Qwen3 binds it, older Llama
+builds hard-coded ``1.0e-5f``. Current builds record
+``report.rms_norm_eps_source`` in each run_report, and that record takes
+precedence. The profile keeps the older Llama behaviour because it only applies
+to reports without the record.
 
 Default profile: ``tools/test_fixtures/calibration/lis_build_profile.json``.
 """

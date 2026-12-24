@@ -280,6 +280,76 @@ cleanup:
     free(out_avx);
 }
 
+/* Check both kernels against the RMSNorm formula evaluated in double. */
+static void test_rms_norm_eps(lis_thread_pool *pool, lis_dtype dtype)
+{
+    const size_t lengths[] = { 1U, 7U, 8U, 9U, 1021U };
+    const float eps_values[] = { 1.0e-6f, 1.0e-5f, 1.0f };
+    /* The middle scale puts mean(x^2) near the smallest eps values. */
+    const float input_scales[] = { 0.0f, 0.004f, 3.0f };
+    const size_t width = dtype == LIS_DTYPE_F32 ? sizeof(float)
+                                                : sizeof(uint16_t);
+    static unsigned char bytes[1021U * sizeof(float) + 1U];
+    static float input[1021U];
+    static float out[2][1021U];
+    size_t l, e, s, i, kernel;
+
+    for (l = 0; l < sizeof(lengths) / sizeof(lengths[0]); ++l) {
+        const size_t n = lengths[l];
+        /* One byte past the start, so the weights are never aligned. */
+        const lis_loaded_tensor tensor =
+            make_weight_tensor(dtype, 1U, n, bytes + 1, n * width);
+
+        for (e = 0; e < sizeof(eps_values) / sizeof(eps_values[0]); ++e) {
+            for (s = 0; s < sizeof(input_scales) / sizeof(input_scales[0]);
+                 ++s) {
+                const float eps = eps_values[e];
+                double mean = 0.0;
+
+                for (i = 0; i < n; ++i) {
+                    const float weight = rng_uniform();
+                    const uint16_t bits = dtype == LIS_DTYPE_F16 ?
+                        f32_to_f16_bits(weight) : f32_to_bf16_bits(weight);
+
+                    memcpy(bytes + 1 + i * width,
+                           dtype == LIS_DTYPE_F32 ? (const void *)&weight
+                                                  : (const void *)&bits,
+                           width);
+                    input[i] = rng_uniform() * input_scales[s];
+                    mean += (double)input[i] * (double)input[i];
+                }
+                mean /= (double)n;
+
+                lis_rms_norm_reference(input, &tensor, n, eps, out[0], pool);
+                lis_rms_norm_avx2(input, &tensor, n, eps, out[1], pool);
+                for (kernel = 0; kernel < 2U; ++kernel) {
+                    for (i = 0; i < n; ++i) {
+                        const double weight = lis_dtype_scalar_read_f32(
+                            dtype, bytes + 1, i);
+                        const double expected = (double)input[i] * weight /
+                                                sqrt(mean + (double)eps);
+                        const double actual = out[kernel][i];
+
+                        /* Written so that NaN fails. */
+                        if (!(fabs(actual - expected) <=
+                              1.0e-6 + 1.0e-4 * fmax(fabs(actual),
+                                                     fabs(expected)))) {
+                            fprintf(stderr,
+                                    "rms_norm eps %s dtype=%d n=%zu eps=%g "
+                                    "i=%zu expected=%.9g actual=%.9g\n",
+                                    kernel == 0U ? "reference" : "avx2",
+                                    (int)dtype, n, (double)eps, i, expected,
+                                    actual);
+                            ++g_failures;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void run_rms_norm_dtype(lis_thread_pool *pool, lis_dtype dtype, size_t n)
 {
     char label[64];
@@ -317,8 +387,8 @@ static void run_rms_norm_dtype(lis_thread_pool *pool, lis_dtype dtype, size_t n)
 
     tensor = make_weight_tensor(dtype, 1U, n, weights, n * elem_bytes);
 
-    lis_rms_norm_reference(input, &tensor, n, out_ref, pool);
-    lis_rms_norm_avx2(input, &tensor, n, out_avx, pool);
+    lis_rms_norm_reference(input, &tensor, n, 1.0e-5f, out_ref, pool);
+    lis_rms_norm_avx2(input, &tensor, n, 1.0e-5f, out_avx, pool);
 
     snprintf(label, sizeof(label), "rms_norm %s %zu", dtype_name, n);
     compare_with_tolerance(label, n, 1U, out_ref, out_avx);
@@ -637,6 +707,12 @@ int main(void)
     if (lis_thread_pool_init(&pool, 1U) != LIS_STATUS_OK) {
         fprintf(stderr, "test_cpu_avx: thread pool init failed\n");
         return 1;
+    }
+
+    test_rms_norm_eps(pool, LIS_DTYPE_F32);
+    test_rms_norm_eps(pool, LIS_DTYPE_BF16);
+    if (features->f16c) {
+        test_rms_norm_eps(pool, LIS_DTYPE_F16);
     }
 
     {

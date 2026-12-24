@@ -93,6 +93,9 @@ class RunSide:
     repetition_penalty: Optional[float] = None
     structural_token_suppression: Optional[bool] = None
     decode_trace: Optional[DecodeTraceSummary] = None
+    # True when the run itself recorded that it used the configured
+    # rms_norm_eps. None means the report has no such record (older builds).
+    rms_norm_eps_runtime_bound: Optional[bool] = None
     # False when the run recorded a selection policy that Verify does not
     # support. The build profile then says nothing about this run.
     selection_policy_supported: bool = True
@@ -115,6 +118,7 @@ class RunSide:
         kv_dtype = _dig(report, ["kv_cache", "storage_dtype"])
         if kv_dtype is None:
             kv_dtype = _kv_from_precision(precision_path)
+        eps_source = _dig(report, ["rms_norm_eps_source"])
         return cls(
             role=role,
             model_family=_dig(manifest, ["model", "family"], ["model_family"]),
@@ -137,6 +141,9 @@ class RunSide:
             precision_path=precision_path,
             kv_storage_dtype=kv_dtype,
             decode_trace=decode_trace,
+            rms_norm_eps_runtime_bound=(
+                None if eps_source is None else eps_source == "config"
+            ),
             selection_policy_supported=uses_supported_selection_policy(raw),
         )
 

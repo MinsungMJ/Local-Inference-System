@@ -484,7 +484,7 @@ performance measurement harness.
 
 - Expose a one-shot CPUID feature probe (`lis_cpu_features_get`) that reports the booleans used to select kernels.
 - Expose a dispatch initialization call (`lis_cpu_dispatch_init`) invoked once at runtime init with the feature struct; populates the function-pointer table and honours the `LIS_SIMD=0` override.
-- Keep `lis_matvec`, `lis_rms_norm`, `lis_softmax`, `lis_swiglu`, `lis_residual_add`, `lis_rope`, and attention inner-dot entry points as thin trampolines that indirect through the table; signatures are stable across the reference and SIMD dispatch paths.
+- Keep `lis_matvec`, `lis_rms_norm_eps`, `lis_rms_norm`, `lis_softmax`, `lis_swiglu`, `lis_residual_add`, `lis_rope`, and attention inner-dot entry points as thin trampolines that indirect through the table; signatures are stable across the reference and SIMD dispatch paths.
 - Provide per-kernel AVX2 implementations as internal symbols (`lis_matvec_avx2_fma`, etc.) with the same contract as the reference kernels and no direct caller exposure.
 
 **Key Symbols:**

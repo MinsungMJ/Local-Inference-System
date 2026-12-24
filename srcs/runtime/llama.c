@@ -831,8 +831,8 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
         status = lis_layer_tensor(model, layer, "attention_norm.weight",
                                   norm_dims, 1, &tensor);
         if (status != LIS_STATUS_OK) return status;
-        lis_rms_norm(scratch->hidden, tensor, cfg->hidden_size, scratch->norm,
-                     runtime->pool);
+        lis_rms_norm_eps(scratch->hidden, tensor, cfg->hidden_size,
+                         cfg->rms_norm_eps, scratch->norm, runtime->pool);
         if (capture_intra_layer && layer == intra_record->target_layer) {
             const lis_intra_layer_fp32_view view = {
                 .data = scratch->norm,
@@ -1567,8 +1567,8 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
         status = lis_layer_tensor(model, layer, "mlp_norm.weight", norm_dims,
                                   1, &tensor);
         if (status != LIS_STATUS_OK) return status;
-        lis_rms_norm(scratch->hidden, tensor, cfg->hidden_size, scratch->norm,
-                     runtime->pool);
+        lis_rms_norm_eps(scratch->hidden, tensor, cfg->hidden_size,
+                         cfg->rms_norm_eps, scratch->norm, runtime->pool);
         if (capture_intra_layer && layer == intra_record->target_layer) {
             const lis_intra_layer_fp32_view view = {
                 .data = scratch->norm,
@@ -1742,8 +1742,8 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
         status = lis_expect_tensor(model, "lis.output_norm.weight", norm_dims,
                                    1, cfg->weight_dtype, &tensor);
         if (status != LIS_STATUS_OK) return status;
-        lis_rms_norm(scratch->hidden, tensor, cfg->hidden_size, scratch->norm,
-                     runtime->pool);
+        lis_rms_norm_eps(scratch->hidden, tensor, cfg->hidden_size,
+                         cfg->rms_norm_eps, scratch->norm, runtime->pool);
     }
 
     if (emit_legacy_checkpoints) {

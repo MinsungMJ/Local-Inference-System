@@ -28,6 +28,9 @@ Each run report contains:
   - `selected_token_ids` and digest
   - `emitted_token_ids` and digest
   - deterministic KV cache accounting under `report.kv_cache`
+  - `rms_norm_eps_source`, always `"config"`: the run used the model's
+    configured RMSNorm epsilon. Llama reports without this field come from
+    builds that always used `1e-5`
   - `selection_policy`: `lis_policy_modified_greedy_v1` (default) or
     `raw_greedy`. Reports without this field come from builds that had only the
     default policy. The runtime fingerprint also differs between the two

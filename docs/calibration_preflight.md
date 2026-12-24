@@ -36,15 +36,18 @@ encodes them as machine-readable calibration facts:
   the default policy only: a run that records any other name is blocked with
   `incompatible_decode_policy`, even when both sides agree. A run without the
   field is read as the default.
-- **F3 — `rms_norm_eps` not runtime-bound on the Llama path.** `lis_rms_norm`
-  has no eps parameter and the reference kernel hard-codes `1.0e-5f`; only Qwen3
-  binds `config.rms_norm_eps`.
-- **Numeric policy** — BF16/F16 KV write rounding is not verified round-to-
-  nearest-even, and FMA/reduction order are backend-defined.
+- **F3 — `rms_norm_eps` not runtime-bound in older Llama builds.** Those builds
+  always used `1.0e-5f`; only Qwen3 used `config.rms_norm_eps`. Current builds
+  use the configured value and record `report.rms_norm_eps_source: "config"`.
+  Pass 0 treats eps as bound only when both sides are bound. A run without the
+  record falls back to the build profile, which keeps the older Llama
+  behaviour, so a newer build never raises confidence in an older artifact.
+- **Numeric policy** — BF16/F16 KV writes round toward zero, not to nearest
+  even, and FMA/reduction order are backend-defined.
 
 These facts live in the build calibration profile
 (`tools/test_fixtures/calibration/lis_build_profile.json`), because
-only the selection policy is recoverable from a `run_report` artifact.
+only the eps record is recoverable from a `run_report` artifact.
 
 ## Outputs
 

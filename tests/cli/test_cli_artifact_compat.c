@@ -85,7 +85,8 @@ static void test_cli_artifact_compat_run_report_legacy_surface(void)
                          "\"fingerprint\":");
     expect_file_contains("artifact-compat report additive tail",
                          report_path,
-                         ",\"selection_policy\":"
+                         ",\"rms_norm_eps_source\":\"config\","
+                         "\"selection_policy\":"
                          "\"lis_policy_modified_greedy_v1\"}}");
     expect_file_contains("artifact-compat runtime configured_context", report_path,
                          "\"configured_context\":4");

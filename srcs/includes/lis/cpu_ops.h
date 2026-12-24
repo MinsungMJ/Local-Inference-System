@@ -26,7 +26,7 @@ typedef void (*lis_matvec_fn)(const lis_loaded_tensor *weight,
 
 typedef void (*lis_rms_norm_fn)(const float *input,
                                 const lis_loaded_tensor *weight,
-                                size_t hidden_size, float *out,
+                                size_t hidden_size, float eps, float *out,
                                 lis_thread_pool *pool);
 
 typedef void (*lis_rope_fn)(float *values, size_t head_count, size_t head_dim,
@@ -86,6 +86,11 @@ const char *lis_cpu_dispatch_backend_name(void);
 /* Public trampolines. Signatures match the prior static wrappers. */
 void lis_matvec(const lis_loaded_tensor *weight, const float *input,
                 size_t rows, size_t cols, float *out, lis_thread_pool *pool);
+/* out[i] = input[i] * weight[i] / sqrt(mean(input^2) + eps). */
+void lis_rms_norm_eps(const float *input, const lis_loaded_tensor *weight,
+                      size_t hidden_size, float eps, float *out,
+                      lis_thread_pool *pool);
+/* Uses LIS_DEFAULT_RMS_NORM_EPS. Model code must pass its configured eps. */
 void lis_rms_norm(const float *input, const lis_loaded_tensor *weight,
                   size_t hidden_size, float *out, lis_thread_pool *pool);
 void lis_apply_rope(float *values, size_t head_count, size_t head_dim,

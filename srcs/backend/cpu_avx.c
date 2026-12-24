@@ -229,7 +229,8 @@ static void lis_rms_norm_avx_scale_work(size_t start, size_t count,
 }
 
 void lis_rms_norm_avx2(const float *input, const lis_loaded_tensor *weight,
-                       size_t hidden_size, float *out, lis_thread_pool *pool)
+                       size_t hidden_size, float eps, float *out,
+                       lis_thread_pool *pool)
 {
     __m256 acc = _mm256_setzero_ps();
     float mean_square = 0.0f;
@@ -258,7 +259,7 @@ void lis_rms_norm_avx2(const float *input, const lis_loaded_tensor *weight,
 
     ctx.input = input;
     ctx.weight = weight;
-    ctx.scale = 1.0f / sqrtf(mean_square + 1.0e-5f);
+    ctx.scale = 1.0f / sqrtf(mean_square + eps);
     ctx.out = out;
     lis_thread_pool_dispatch(pool, hidden_size, lis_rms_norm_avx_scale_work,
                              &ctx);

@@ -23,7 +23,7 @@ void lis_matvec_reference(const lis_loaded_tensor *weight, const float *input,
 
 void lis_rms_norm_reference(const float *input,
                             const lis_loaded_tensor *weight,
-                            size_t hidden_size, float *out,
+                            size_t hidden_size, float eps, float *out,
                             lis_thread_pool *pool);
 
 void lis_apply_rope_reference(float *values, size_t head_count,

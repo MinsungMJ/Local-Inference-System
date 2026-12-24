@@ -1041,7 +1041,8 @@ lis_status lis_artifact_write_run_report(
     fputc(']', fp);
     lis_artifact_write_perf_object(fp, report);
     lis_artifact_write_kv_cache_object(fp, &report->kv_cache);
-    fputs(",\"selection_policy\":", fp);
+    /* Builds without this field ignored rms_norm_eps on the Llama path. */
+    fputs(",\"rms_norm_eps_source\":\"config\",\"selection_policy\":", fp);
     lis_artifact_write_json_string(
         fp, lis_artifact_selection_policy_name(report->options));
     fputs("}}", fp);

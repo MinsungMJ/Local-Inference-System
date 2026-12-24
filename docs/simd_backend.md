@@ -100,6 +100,7 @@ Per-kernel accuracy is asserted by `tests/backend/test_cpu_avx.c`:
 - **Relative tolerance:** ≤ 1e-4 per element.
 - **Absolute tolerance:** ≤ 1e-6 per element.
 - **Shape sweep:** power-of-two sizes `{64, 128, 256, 512, 4096}` for `matvec`, `rms_norm`, `softmax`, `swiglu`, `residual_add`; head dimensions `{64, 128, 256}` × sequence lengths `{1, 16, 128, 512}` for `rope` and attention inner dots.
+- **RMSNorm epsilon:** both kernels are compared with the formula evaluated in double precision, for eps `1e-6`, `1e-5`, and `1.0`, lengths `{1, 7, 8, 9, 1021}`, all three weight dtypes, unaligned weights, and inputs that include zero.
 - **Softmax edge cases:** input ranges `[0, 30]` and `[-30, 30]` to exercise the vectorized `expf` approximation near overflow.
 
 ### Rationale for the 1e-4 relative tolerance

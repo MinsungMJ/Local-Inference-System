@@ -257,6 +257,38 @@ class TestConfigSemantics(unittest.TestCase):
         self.assertIn("rms_norm_eps_runtime_unbound", codes(art))
         self.assertFalse(art.oracle_eligibility.hf_default_greedy)
 
+    def test_eps_binding_needs_a_record_from_both_runs(self):
+        def report(source):
+            body = {} if source is None else {"rms_norm_eps_source": source}
+            return {
+                "manifest": {
+                    "model": {"family": "llama3_decoder"},
+                    "config": {"fingerprint": "fnv1a64:cfg1"},
+                },
+                "report": body,
+            }
+
+        new, old, unknown = "config", None, "constant"
+        for left, right, bound in (
+            (old, old, False), (old, new, False), (new, old, False),
+            (new, unknown, False), (new, new, True),
+        ):
+            with self.subTest(reference=left, candidate=right):
+                art = run(
+                    RunSide.from_run_report(report(left), "reference"),
+                    RunSide.from_run_report(report(right), "candidate"),
+                )
+                self.assertEqual(
+                    art.config_semantics.rms_norm_eps_runtime_bound, bound
+                )
+                self.assertEqual(
+                    "rms_norm_eps_runtime_unbound" in codes(art), not bound
+                )
+
+    def test_missing_family_is_not_eps_bound(self):
+        art = run(side("reference"), side("candidate", model_family=None))
+        self.assertFalse(art.config_semantics.rms_norm_eps_runtime_bound)
+
     def test_7b_eps_bound_qwen3(self):
         ref = side("reference", model_family="qwen3_dense_decoder")
         cand = side("candidate", model_family="qwen3_dense_decoder")

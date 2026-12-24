@@ -168,7 +168,15 @@ def calibrate_config(ref: RunSide, cand: RunSide, profile: BuildCalibrationProfi
     codes: list = []
     warnings: list = []
 
-    eps_bound = profile.eps_bound_for(ref.model_family)
+    # Each run's own record decides; the profile only covers reports without
+    # one. Both sides must be bound, so an old run is never upgraded by a new
+    # one or by the profile default.
+    eps_bound = all(
+        profile.eps_bound_for(side.model_family)
+        if side.rms_norm_eps_runtime_bound is None
+        else side.rms_norm_eps_runtime_bound
+        for side in (ref, cand)
+    )
 
     fp_present = (
         ref.config_fingerprint is not None and cand.config_fingerprint is not None

@@ -546,7 +546,7 @@ Module layout:
 
 - `srcs/includes/lis/cpu_features.h` declares `lis_cpu_features_get`, the one place in LIS that reports CPUID-derived booleans (`sse2`, `avx`, `avx2`, `fma`, `f16c`, `avx512f`, `avx512vl`, `bmi2`).
 - `srcs/core/cpu_features.c` implements the probe using `__builtin_cpu_supports` with an inline CPUID fallback. The result is cached on first call; no dynamic allocation.
-- `srcs/backend/cpu_dispatch.c` owns the `lis_cpu_ops` function-pointer table and the public entry points (`lis_matvec`, `lis_rms_norm`, `lis_softmax`, `lis_swiglu`, `lis_residual_add`, `lis_rope`, attention inner dots). It selects reference vs AVX2 vs AVX-512 at runtime init and honours the `LIS_SIMD=0` environment override.
+- `srcs/backend/cpu_dispatch.c` owns the `lis_cpu_ops` function-pointer table and the public entry points (`lis_matvec`, `lis_rms_norm`, `lis_softmax`, `lis_swiglu`, `lis_residual_add`, `lis_rope`, attention inner dots). RMSNorm takes the model's `rms_norm_eps` through `lis_rms_norm_eps`; `lis_rms_norm` is a wrapper that applies the `1e-5` default. It selects reference vs AVX2 vs AVX-512 at runtime init and honours the `LIS_SIMD=0` environment override.
 - `srcs/backend/cpu_kernels_reference.c` hosts the scalar kernels externalized
   from `srcs/runtime/llama.c` as public symbols with a `_reference` suffix and
   unchanged signatures. The existing `srcs/backend/cpu_reference.c` keeps the

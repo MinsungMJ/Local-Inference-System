@@ -120,10 +120,18 @@ void lis_matvec(const lis_loaded_tensor *weight, const float *input,
     g_cpu_ops.matvec(weight, input, rows, cols, out, pool);
 }
 
+void lis_rms_norm_eps(const float *input, const lis_loaded_tensor *weight,
+                      size_t hidden_size, float eps, float *out,
+                      lis_thread_pool *pool)
+{
+    g_cpu_ops.rms_norm(input, weight, hidden_size, eps, out, pool);
+}
+
 void lis_rms_norm(const float *input, const lis_loaded_tensor *weight,
                   size_t hidden_size, float *out, lis_thread_pool *pool)
 {
-    g_cpu_ops.rms_norm(input, weight, hidden_size, out, pool);
+    lis_rms_norm_eps(input, weight, hidden_size, LIS_DEFAULT_RMS_NORM_EPS,
+                     out, pool);
 }
 
 void lis_apply_rope(float *values, size_t head_count, size_t head_dim,
