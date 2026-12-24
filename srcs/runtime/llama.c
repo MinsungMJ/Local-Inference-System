@@ -1145,8 +1145,11 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
         }
         /* Debug-only: snapshot layer-1 kv-head-0 K in fp32 before
            the fp16 KV-cache round-trip, so the diagnostic block can
-           reconstruct scores without cache precision loss. */
-        if (emit_legacy_checkpoints && layer == 1U) {
+           reconstruct scores without cache precision loss. The block reads
+           every position up to the observed step, so capture each position,
+           not only the one that emits checkpoints. */
+        if (runtime->layer_checkpoints_enabled && intra_record == NULL &&
+            layer == 1U) {
             const size_t needed =
                 (position + 1U) * cfg->head_dim;
 

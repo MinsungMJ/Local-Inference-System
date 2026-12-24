@@ -5086,6 +5086,7 @@ int main(void)
     test_cli_layer_trace_json_fingerprint_stable();
     test_cli_layer_trace_json_precision_path();
     test_cli_layer_trace_json_attn_scale_exclusion();
+    test_cli_layer1_fp32_k_history();
 
     /* LIS Inspect compatibility protection */
     test_cli_artifact_compat_run_report_legacy_surface();
