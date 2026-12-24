@@ -205,6 +205,7 @@ All artifact and diagnostic surfaces are opt-in.
 | `--forced-prefix "ID ..."` | Forced token IDs for diagnostic comparison |
 | `--forced-prefix-binding-json PATH` | Source binding for a forced prefix; required to combine `--forced-prefix` with `--report-json`, and its policy must match `--selection-policy` |
 | `--layer-checkpoints STEP` | Capture bounded layer checkpoint summaries at runtime checkpoint `STEP` (`0` = prefill) |
+| `--intra-layer-checkpoints LAYER` | Capture the stages inside one Llama layer; requires `--layer-checkpoints` with a decode `STEP` (1 or more) and `--layer-trace-json` |
 
 ### Stderr Surfaces
 
