@@ -408,12 +408,18 @@ static void lis_qwen3_scratch_destroy(lis_qwen3_scratch *scratch)
     memset(scratch, 0, sizeof(*scratch));
 }
 
+/*
+ * Without need_logits, the final norm and the vocabulary projection are
+ * skipped: nothing reads them for a prompt token that has another prompt token
+ * after it. Their tensors are still checked, and the KV cache is still filled.
+ */
 static lis_status lis_qwen3_forward_token(lis_runtime_context *runtime,
                                           const lis_loaded_model *model,
                                           size_t token_id,
                                           size_t position,
                                           size_t checkpoint_step,
                                           const char *checkpoint_phase,
+                                          int need_logits,
                                           lis_qwen3_scratch *scratch,
                                           float *out_logits,
                                           size_t logits_len)
@@ -583,8 +589,10 @@ static lis_status lis_qwen3_forward_token(lis_runtime_context *runtime,
         status = lis_expect_tensor(model, "lis.output_norm.weight", norm_dims,
                                    1, cfg->weight_dtype, &tensor);
         if (status != LIS_STATUS_OK) return status;
-        lis_qwen3_rms_norm_eps(scratch->hidden, tensor, cfg->hidden_size,
-                               cfg->rms_norm_eps, scratch->norm);
+        if (need_logits) {
+            lis_qwen3_rms_norm_eps(scratch->hidden, tensor, cfg->hidden_size,
+                                   cfg->rms_norm_eps, scratch->norm);
+        }
     }
     if (emit_checkpoints) {
         const size_t h_dims[1] = { cfg->hidden_size };
@@ -604,6 +612,9 @@ static lis_status lis_qwen3_forward_token(lis_runtime_context *runtime,
                                dims, 2, cfg->weight_dtype, &tensor);
     if (status != LIS_STATUS_OK) {
         return status;
+    }
+    if (!need_logits) {
+        return LIS_STATUS_OK;
     }
     lis_matvec(tensor, scratch->norm, cfg->vocab_size, cfg->hidden_size,
                out_logits, runtime->pool);
@@ -647,11 +658,11 @@ lis_status lis_runtime_qwen3_prefill(lis_runtime_context *runtime,
         return status;
     }
     for (index = 0; index < sequence_lengths[0]; ++index) {
-        const char *checkpoint_phase =
-            index + 1U == sequence_lengths[0] ? "prefill" : NULL;
+        const int is_last = index + 1U == sequence_lengths[0];
+        const char *checkpoint_phase = is_last ? "prefill" : NULL;
 
         status = lis_qwen3_forward_token(runtime, model, tokens[index],
-                                         index, 0, checkpoint_phase,
+                                         index, 0, checkpoint_phase, is_last,
                                          &scratch, out_logits, logits_len);
         if (status != LIS_STATUS_OK) {
             break;
@@ -695,7 +706,7 @@ lis_status lis_runtime_qwen3_decode(lis_runtime_context *runtime,
         return status;
     }
     status = lis_qwen3_forward_token(runtime, model, token_id, position,
-                                     checkpoint_step, "decode",
+                                     checkpoint_step, "decode", 1,
                                      &scratch, out_logits, logits_len);
     if (status == LIS_STATUS_OK) {
         ++runtime->batch.positions[0];

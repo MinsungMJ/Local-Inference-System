@@ -114,7 +114,9 @@ size, and context policy before allocating mutable runtime state.
 The CPU reference Llama path uses `lis_runtime_llama_prefill` and
 `lis_runtime_llama_decode`. The implementation performs f32 compute over mapped
 HuggingFace tensors, reads f32/f16/bf16 weights, writes KV cache entries in the
-configured dtype, and is scoped to batch 1.
+configured dtype, and is scoped to batch 1. In both model paths, prefill
+computes the final norm and logits only for the last prompt token; earlier
+prompt tokens only fill the KV cache.
 
 The runtime context owns a pthreads thread pool. Compute-heavy loops in the
 Llama forward path (`lis_matvec`, `lis_attention`, `lis_apply_rope`, RMSNorm

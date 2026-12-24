@@ -224,7 +224,8 @@ $(LINK_CONFIG): FORCE | $(BUILD_DIR)
 		$(call shell_quote,LDLIBS=$(LDLIBS)) $(call shell_quote,SIMD=$(SIMD)) \
 		$(call shell_quote,OBJS=$(OBJS)) \
 		$(call shell_quote,THREAD_TEST_WRAPS=$(THREAD_TEST_WRAPS)) \
-		$(call shell_quote,DRIVER_TEST_WRAPS=$(DRIVER_TEST_WRAPS)))
+		$(call shell_quote,DRIVER_TEST_WRAPS=$(DRIVER_TEST_WRAPS)) \
+		$(call shell_quote,GOLDEN_TEST_WRAPS=$(GOLDEN_TEST_WRAPS)))
 
 $(SOURCE_REVISION): FORCE | $(BUILD_DIR)
 	$(call write_if_changed,git rev-parse HEAD 2>/dev/null; \
@@ -279,8 +280,10 @@ THREAD_TEST_WRAPS := calloc pthread_create pthread_join pthread_mutex_init \
 $(TEST_THREADING_BIN): $(TEST_THREADING_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(foreach fn,$(THREAD_TEST_WRAPS),-Wl,--wrap=$(fn)) $(TEST_THREADING_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LDLIBS) -lm -lpthread -o $@
 
+# Count vocabulary projections in the golden test executable.
+GOLDEN_TEST_WRAPS := lis_matvec
 $(TEST_GOLDEN_BIN): $(TEST_GOLDEN_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
-	$(CC) $(LDFLAGS) $(TEST_GOLDEN_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LDLIBS) -lm -lpthread -o $@
+	$(CC) $(LDFLAGS) $(foreach fn,$(GOLDEN_TEST_WRAPS),-Wl,--wrap=$(fn)) $(TEST_GOLDEN_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LDLIBS) -lm -lpthread -o $@
 
 $(OBJ_DIR)/%.o: %.c $(COMPILE_CONFIG) | $(OBJ_DIR)
 	@mkdir -p $(dir $@)

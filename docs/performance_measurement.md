@@ -25,7 +25,7 @@ timers, allocation tracking, `perf record` integration, HF-side comparison.
 | `tokenizer_load`        | `lis_hf_tokenizer_load` or `lis_tokenizer_load` (BPE)       |
 | `tokenizer_encode`      | Prompt text → token IDs                                     |
 | `runtime_init`          | `lis_runtime_init` (thread pool creation, KV cache sizing)  |
-| `prefill`               | `lis_runtime_llama_prefill` over the full prompt batch      |
+| `prefill`               | The model prefill call over the full prompt batch. Only the last prompt token gets logits |
 | `first_decode`          | The **first** `lis_runtime_llama_decode` call only          |
 | `decode_steady_state`   | Sum of all subsequent `lis_runtime_llama_decode` calls      |
 

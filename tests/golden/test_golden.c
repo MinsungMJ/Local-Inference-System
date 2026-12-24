@@ -45,6 +45,23 @@ typedef struct {
 typedef float logit_table[GOLDEN_STEPS][GOLDEN_VOCAB];
 
 static int g_failures = 0;
+static size_t g_projections = 0; /* onto the vocabulary */
+
+/* Linked with --wrap=lis_matvec. No other matrix has GOLDEN_VOCAB rows. */
+void __real_lis_matvec(const lis_loaded_tensor *weight, const float *input,
+                       size_t rows, size_t cols, float *out,
+                       lis_thread_pool *pool);
+void __wrap_lis_matvec(const lis_loaded_tensor *weight, const float *input,
+                       size_t rows, size_t cols, float *out,
+                       lis_thread_pool *pool);
+
+void __wrap_lis_matvec(const lis_loaded_tensor *weight, const float *input,
+                       size_t rows, size_t cols, float *out,
+                       lis_thread_pool *pool)
+{
+    g_projections += rows == GOLDEN_VOCAB;
+    __real_lis_matvec(weight, input, rows, cols, out, pool);
+}
 
 static void fail(const char *label, const char *message)
 {
@@ -73,7 +90,8 @@ static size_t spec_count(const tensor_spec *spec)
     return spec->rows * (spec->cols == 0U ? 1U : spec->cols);
 }
 
-static size_t fill_specs(const golden_model *m, tensor_spec *specs)
+/* A tied model has no lm_head and projects with the embedding. */
+static size_t fill_specs(const golden_model *m, int tied, tensor_spec *specs)
 {
     const size_t q_width = m->heads * m->head_dim;
     const size_t kv_width = m->kv_heads * m->head_dim;
@@ -105,8 +123,10 @@ static size_t fill_specs(const golden_model *m, tensor_spec *specs)
                                    GOLDEN_VOCAB, m->hidden };
     specs[used++] = (tensor_spec){ "model.norm.weight", FINAL_NORM, 0,
                                    m->hidden, 0 };
-    specs[used++] = (tensor_spec){ "lm_head.weight", LM_HEAD, 0,
-                                   GOLDEN_VOCAB, m->hidden };
+    if (!tied) {
+        specs[used++] = (tensor_spec){ "lm_head.weight", LM_HEAD, 0,
+                                       GOLDEN_VOCAB, m->hidden };
+    }
     for (layer = 0; layer < m->layers; ++layer) {
         for (index = 0; index < per_layer; ++index) {
             tensor_spec *spec = &specs[used++];
@@ -148,12 +168,12 @@ static int write_value(FILE *fp, const char *dtype, float value)
     return fwrite(&half, sizeof(half), 1, fp) == 1;
 }
 
-static int write_weights(const char *path, const golden_model *m)
+static int write_weights(const char *path, const golden_model *m, int tied)
 {
     static char header[8192];
     static tensor_spec specs[MAX_TENSORS];
     const size_t width = strcmp(m->dtype, "F32") == 0 ? 4U : 2U;
-    const size_t count = fill_specs(m, specs);
+    const size_t count = fill_specs(m, tied, specs);
     unsigned char prefix[8];
     size_t used = 0;
     size_t offset = 0;
@@ -207,7 +227,7 @@ static int write_weights(const char *path, const golden_model *m)
 
 /* A NULL eps leaves the field out. */
 static int write_config(const char *path, const golden_model *m,
-                        const char *eps)
+                        int tied, const char *eps)
 {
     const char *torch_dtype = strcmp(m->dtype, "F32") == 0 ? "float32"
                               : strcmp(m->dtype, "F16") == 0 ? "float16"
@@ -223,7 +243,7 @@ static int write_config(const char *path, const golden_model *m,
                  "\"hidden_size\":%zu,\"intermediate_size\":%zu,"
                  "\"num_attention_heads\":%zu,\"num_key_value_heads\":%zu,"
                  "\"head_dim\":%zu,\"vocab_size\":%d,\"rope_theta\":10000.0,"
-                 "%s%s%s\"torch_dtype\":\"%s\","
+                 "%s%s%s%s\"torch_dtype\":\"%s\","
                  "\"max_position_embeddings\":%d}",
                  m->qwen3 ? "\"model_type\":\"qwen3\","
                             "\"architectures\":[\"Qwen3ForCausalLM\"],"
@@ -234,7 +254,8 @@ static int write_config(const char *path, const golden_model *m,
                  m->layers, m->hidden, m->intermediate, m->heads, m->kv_heads,
                  m->head_dim, GOLDEN_VOCAB,
                  eps == NULL ? "" : "\"rms_norm_eps\":",
-                 eps == NULL ? "" : eps, eps == NULL ? "" : ",", torch_dtype,
+                 eps == NULL ? "" : eps, eps == NULL ? "" : ",",
+                 tied ? "\"tie_word_embeddings\":true," : "", torch_dtype,
                  GOLDEN_TOKENS) > 0;
     return fclose(fp) == 0 && ok;
 }
@@ -360,15 +381,97 @@ static void check_default_eps(void)
     static logit_table explicit_eps;
     static logit_table omitted_eps;
 
-    if (!write_weights(MODEL_DIR "/model.safetensors", m) ||
-        !write_config(MODEL_DIR "/config.json", m, "1e-5") ||
+    if (!write_weights(MODEL_DIR "/model.safetensors", m, 0) ||
+        !write_config(MODEL_DIR "/config.json", m, 0, "1e-5") ||
         run_model(m, 1, explicit_eps) != LIS_STATUS_OK ||
-        !write_config(MODEL_DIR "/config.json", m, NULL) ||
+        !write_config(MODEL_DIR "/config.json", m, 0, NULL) ||
         run_model(m, 1, omitted_eps) != LIS_STATUS_OK) {
         fail("golden default eps", "model run failed");
     } else if (memcmp(explicit_eps, omitted_eps, sizeof(omitted_eps)) != 0) {
         fail("golden default eps", "omitted eps differs from 1e-5");
     }
+}
+
+/*
+ * Feed all tokens, the first `prompt_length` of them as the prompt, and return
+ * the final state. The runtime stays open so that the caller can compare it.
+ */
+static lis_status run_split(const golden_model *m,
+                            const lis_loaded_model *model,
+                            size_t prompt_length, lis_runtime_context *runtime,
+                            float *logits)
+{
+    lis_runtime_options options = { 0 };
+    size_t index;
+    lis_status status = lis_runtime_options_init(
+        &options, &model->metadata, lis_backend_cpu_reference(), 1);
+
+    if (status == LIS_STATUS_OK) {
+        status = lis_runtime_init(runtime, &options);
+    }
+    if (status != LIS_STATUS_OK) {
+        return status;
+    }
+    g_projections = 0;
+    status = (m->qwen3 ? lis_runtime_qwen3_prefill
+                       : lis_runtime_llama_prefill)(
+        runtime, model, m->tokens, &prompt_length, 1, logits, GOLDEN_VOCAB);
+    if (g_projections != 1U) {
+        fail("prompt split", "prefill must project onto the vocabulary once");
+    }
+    for (index = prompt_length;
+         status == LIS_STATUS_OK && index < GOLDEN_TOKENS; ++index) {
+        status = (m->qwen3 ? lis_runtime_qwen3_decode
+                           : lis_runtime_llama_decode)(
+            runtime, model, m->tokens[index], logits, GOLDEN_VOCAB);
+    }
+    if (g_projections != 1U + GOLDEN_TOKENS - prompt_length) {
+        fail("prompt split", "every decode must project once");
+    }
+    return status;
+}
+
+/*
+ * A prompt token must leave the same state as a decoded one, although only the
+ * last prompt token gets logits. GOLDEN_TOKENS is also the context limit.
+ */
+static void check_prompt_split(const golden_model *m, int tied)
+{
+    const lis_model_source source = lis_model_source_from_path(MODEL_DIR);
+    lis_loaded_model model = { 0 };
+    lis_runtime_context all_decoded = { 0 };
+    float expected[GOLDEN_VOCAB];
+    size_t length;
+
+    if (!write_weights(MODEL_DIR "/model.safetensors", m, tied) ||
+        !write_config(MODEL_DIR "/config.json", m, tied, "1e-5") ||
+        lis_loader_load(&source, &model) != LIS_STATUS_OK) {
+        fail("prompt split", "could not load the model");
+        return;
+    }
+    if (run_split(m, &model, 1, &all_decoded, expected) != LIS_STATUS_OK) {
+        fail("prompt split", "run failed");
+    }
+    for (length = 2; length <= GOLDEN_TOKENS; ++length) {
+        lis_runtime_context runtime = { 0 };
+        float logits[GOLDEN_VOCAB];
+        const size_t bytes = all_decoded.kv_cache.layout.bytes_per_cache;
+
+        if (run_split(m, &model, length, &runtime, logits) != LIS_STATUS_OK) {
+            fail("prompt split", "run failed");
+        } else if (memcmp(logits, expected, sizeof(logits)) != 0 ||
+                   runtime.batch.positions[0] !=
+                       all_decoded.batch.positions[0] ||
+                   memcmp(runtime.kv_cache.keys, all_decoded.kv_cache.keys,
+                          bytes) != 0 ||
+                   memcmp(runtime.kv_cache.values, all_decoded.kv_cache.values,
+                          bytes) != 0) {
+            fail("prompt split", "the state depends on the prompt length");
+        }
+        (void)lis_runtime_destroy(&runtime);
+    }
+    (void)lis_runtime_destroy(&all_decoded);
+    lis_loaded_model_destroy(&model);
 }
 
 static int avx2_available(void)
@@ -395,8 +498,8 @@ int main(void)
          ++index) {
         const golden_model *m = &golden_models[golden_cases[index].model];
 
-        if (!write_weights(MODEL_DIR "/model.safetensors", m) ||
-            !write_config(MODEL_DIR "/config.json", m,
+        if (!write_weights(MODEL_DIR "/model.safetensors", m, 0) ||
+            !write_config(MODEL_DIR "/config.json", m, 0,
                           golden_cases[index].eps)) {
             fail(golden_cases[index].name, "could not write the model");
             break;
@@ -409,6 +512,10 @@ int main(void)
         }
     }
     check_default_eps();
+    for (index = 0; index < ARRAY_LEN(golden_models); ++index) {
+        check_prompt_split(&golden_models[index], 0);
+        check_prompt_split(&golden_models[index], 1);
+    }
     remove(MODEL_DIR "/model.safetensors");
     remove(MODEL_DIR "/config.json");
     rmdir(MODEL_DIR);
