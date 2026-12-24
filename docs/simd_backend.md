@@ -144,6 +144,9 @@ On hardware that lacks AVX2, dispatch silently falls back to the reference table
 - Defines `-DLIS_DISABLE_AVX`.
 - Produces a binary whose disassembly contains zero AVX instructions. Useful
   for pre-AVX2 hardware and reference-path regression diffs.
+- Switching between `SIMD=on` and `SIMD=off` needs no `make clean`.
+  `make verify-build-transitions` checks this, together with flag changes,
+  failed builds, and the provenance sidecar, in temporary copies of the tree.
 
 ---
 

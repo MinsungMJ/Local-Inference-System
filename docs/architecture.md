@@ -580,6 +580,7 @@ Design invariants:
   FMA rounding drifts token output, the offending kernel is reworked.
 - Alignment contract: AVX kernels use unaligned loads. Safetensors payloads start at `8 + header_len` and carry no alignment guarantee, so scalar tails and the reference path read weights through `memcpy`-based helpers instead of dereferencing typed pointers. AVX2 unaligned loads are effectively free on Haswell and later. KV cache allocations may later be lifted to 64-byte alignment without changing this contract.
 - Build contract: `-mavx2 -mfma -mf16c` apply strictly to `srcs/backend/cpu_avx.o`. Global `CFLAGS` remain generic. `make SIMD=off` drops the AVX TUs entirely and defines `-DLIS_DISABLE_AVX`, producing a binary with zero AVX instructions.
+- Incremental builds: the Makefile records the compiler, flags, `SIMD` mode, and object lists in `srcs/libs/.compile-config` and `srcs/libs/.link-config`. Objects and binaries depend on these records, and a record is replaced only when its content changes. Changing a setting therefore rebuilds what it affects without `make clean`, and repeating a build with the same settings rebuilds nothing.
 - Threading composition: SIMD runs inside each thread's chunk. Fork-join
   dispatch is unchanged; AVX kernels must be correct under concurrent
   invocation, which is naturally the case because they are pure functions of

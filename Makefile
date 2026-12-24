@@ -16,12 +16,20 @@ AVX_CFLAGS := -mavx2 -mfma -mf16c
 # SIMD build switch. `make SIMD=off` drops cpu_avx.c from the link and defines
 # LIS_DISABLE_AVX so cpu_dispatch.c compiles without referencing AVX symbols.
 SIMD ?= on
+ifeq ($(filter on off,$(SIMD)),)
+$(error SIMD must be on or off, got "$(SIMD)")
+endif
 
 BUILD_DIR := srcs/libs
 OBJ_DIR := $(BUILD_DIR)/obj
 TESTING_OBJ_DIR := $(BUILD_DIR)/obj_testing
 BIN := $(BUILD_DIR)/lis
 BIN_PROVENANCE := $(BIN).lis-build.json
+# Records of the settings the existing outputs were built with. Objects depend on
+# COMPILE_CONFIG, binaries on LINK_CONFIG, and the sidecar on SOURCE_REVISION.
+COMPILE_CONFIG := $(BUILD_DIR)/.compile-config
+LINK_CONFIG := $(BUILD_DIR)/.link-config
+SOURCE_REVISION := $(BUILD_DIR)/.source-revision
 TEST_BIN := $(BUILD_DIR)/test_core
 TEST_LOADER_BIN := $(BUILD_DIR)/test_loader
 TEST_BACKEND_BIN := $(BUILD_DIR)/test_backend
@@ -164,7 +172,11 @@ DEPS := $(OBJS:.o=.d)
 
 .PHONY: all build test docs clean bench verify verify-kernels verify-cli \
 	verify-diff verify-test-isolation verify-tokenizer-ids verify-token-parity \
-	verify-qwen3-sanity verify-perf-smoke verify-golden-source
+	verify-qwen3-sanity verify-perf-smoke verify-build-transitions \
+	verify-golden-source FORCE
+
+# Do not leave a partially written target behind after a failed recipe.
+.DELETE_ON_ERROR:
 
 # Default build/test do not require model artifacts. Model-backed validation
 # and benchmarks are optional local/manual gates driven by explicit env vars.
@@ -186,66 +198,96 @@ all: build
 
 build: $(BIN) $(BIN_PROVENANCE)
 
-$(BIN): $(APP_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(TOKENIZER_OBJS) | $(BUILD_DIR)
+# $(call write_if_changed,command) runs the command on every build but replaces
+# the target only when the output differs, so unchanged settings rebuild nothing.
+define write_if_changed
+@{ $(1); } > $@.tmp && \
+	if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+endef
+shell_quote = '$(subst ','\'',$(1))'
+
+$(COMPILE_CONFIG): FORCE | $(BUILD_DIR)
+	$(call write_if_changed,$(CC) --version && printf '%s\n' \
+		$(call shell_quote,CC=$(CC)) $(call shell_quote,CPPFLAGS=$(CPPFLAGS)) \
+		$(call shell_quote,CFLAGS=$(CFLAGS)) \
+		$(call shell_quote,AVX_CFLAGS=$(AVX_CFLAGS)))
+
+$(LINK_CONFIG): FORCE | $(BUILD_DIR)
+	$(call write_if_changed,$(CC) --version && printf '%s\n' \
+		$(call shell_quote,CC=$(CC)) $(call shell_quote,LDFLAGS=$(LDFLAGS)) \
+		$(call shell_quote,LDLIBS=$(LDLIBS)) $(call shell_quote,SIMD=$(SIMD)) \
+		$(call shell_quote,OBJS=$(OBJS)) \
+		$(call shell_quote,THREAD_TEST_WRAPS=$(THREAD_TEST_WRAPS)))
+
+$(SOURCE_REVISION): FORCE | $(BUILD_DIR)
+	$(call write_if_changed,git rev-parse HEAD 2>/dev/null; \
+		git status --porcelain --untracked-files=no -- Makefile srcs 2>/dev/null; true)
+
+FORCE:
+
+$(BIN): $(APP_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(TOKENIZER_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(APP_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(TOKENIZER_OBJS) $(LDLIBS) -lm -lpthread -o $@
 
-$(BIN_PROVENANCE): $(BIN) $(APP_SRCS) $(CORE_SRCS) $(LOADER_SRCS) $(BACKEND_SRCS) $(RUNTIME_SRCS) $(TOKENIZER_SRCS) $(wildcard srcs/includes/lis/*.h) Makefile tools/lis_verify/provenance.py
+$(BIN_PROVENANCE): $(BIN) $(COMPILE_CONFIG) $(LINK_CONFIG) $(SOURCE_REVISION) $(APP_SRCS) $(CORE_SRCS) $(LOADER_SRCS) $(BACKEND_SRCS) $(RUNTIME_SRCS) $(TOKENIZER_SRCS) $(wildcard srcs/includes/lis/*.h) Makefile tools/lis_verify/provenance.py
 	PYTHONPATH=tools python3 -m lis_verify.provenance generate \
 		--binary "$(BIN)" --output "$(BIN_PROVENANCE)" --source-root . \
-		--compiler="$(CC)" --cppflags="$(CPPFLAGS)" --cflags="$(CFLAGS)" \
-		--ldflags="$(LDFLAGS)" --ldlibs="$(LDLIBS) -lm -lpthread" --simd="$(SIMD)"
+		--compiler=$(call shell_quote,$(CC)) \
+		--cppflags=$(call shell_quote,$(CPPFLAGS)) \
+		--cflags=$(call shell_quote,$(CFLAGS)) \
+		--ldflags=$(call shell_quote,$(LDFLAGS)) \
+		--ldlibs=$(call shell_quote,$(LDLIBS) -lm -lpthread) --simd="$(SIMD)"
 
-$(TEST_BIN): $(TEST_OBJS) $(CORE_OBJS) | $(BUILD_DIR)
+$(TEST_BIN): $(TEST_OBJS) $(CORE_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_OBJS) $(CORE_OBJS) $(LDLIBS) -o $@
 
-$(TEST_LOADER_BIN): $(TEST_LOADER_OBJS) $(CORE_OBJS) $(LOADER_OBJS) | $(BUILD_DIR)
+$(TEST_LOADER_BIN): $(TEST_LOADER_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_LOADER_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(LDLIBS) -o $@
 
-$(TEST_BACKEND_BIN): $(TEST_BACKEND_OBJS) $(CORE_OBJS) $(BACKEND_OBJS) $(OBJ_DIR)/srcs/runtime/thread_pool.o | $(BUILD_DIR)
+$(TEST_BACKEND_BIN): $(TEST_BACKEND_OBJS) $(CORE_OBJS) $(BACKEND_OBJS) $(OBJ_DIR)/srcs/runtime/thread_pool.o $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_BACKEND_OBJS) $(CORE_OBJS) $(BACKEND_OBJS) $(OBJ_DIR)/srcs/runtime/thread_pool.o $(LDLIBS) -lm -lpthread -o $@
 
-$(TEST_CPU_AVX_BIN): $(TEST_CPU_AVX_OBJS) $(CORE_OBJS) $(BACKEND_OBJS) $(OBJ_DIR)/srcs/runtime/thread_pool.o | $(BUILD_DIR)
+$(TEST_CPU_AVX_BIN): $(TEST_CPU_AVX_OBJS) $(CORE_OBJS) $(BACKEND_OBJS) $(OBJ_DIR)/srcs/runtime/thread_pool.o $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_CPU_AVX_OBJS) $(CORE_OBJS) $(BACKEND_OBJS) $(OBJ_DIR)/srcs/runtime/thread_pool.o $(LDLIBS) -lm -lpthread -o $@
 
-$(TEST_RUNTIME_BIN): $(TEST_RUNTIME_OBJS) $(TEST_CONTROL_OBJS) $(TESTING_CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(TESTING_RUNTIME_LIB_OBJS) | $(BUILD_DIR)
+$(TEST_RUNTIME_BIN): $(TEST_RUNTIME_OBJS) $(TEST_CONTROL_OBJS) $(TESTING_CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(TESTING_RUNTIME_LIB_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_RUNTIME_OBJS) $(TEST_CONTROL_OBJS) $(TESTING_CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(TESTING_RUNTIME_LIB_OBJS) $(LDLIBS) -lm -lpthread -o $@
 
-$(TEST_CLI_BIN): $(TEST_CLI_OBJS) $(TEST_CONTROL_OBJS) $(TESTING_CLI_DRIVER_OBJS) $(TESTING_CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(TESTING_RUNTIME_LIB_OBJS) $(TOKENIZER_OBJS) | $(BUILD_DIR)
+$(TEST_CLI_BIN): $(TEST_CLI_OBJS) $(TEST_CONTROL_OBJS) $(TESTING_CLI_DRIVER_OBJS) $(TESTING_CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(TESTING_RUNTIME_LIB_OBJS) $(TOKENIZER_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_CLI_OBJS) $(TEST_CONTROL_OBJS) $(TESTING_CLI_DRIVER_OBJS) $(TESTING_CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(TESTING_RUNTIME_LIB_OBJS) $(TOKENIZER_OBJS) $(LDLIBS) -lm -lpthread -o $@
 
-$(TEST_TOKENIZER_BIN): $(TEST_TOKENIZER_OBJS) $(CORE_OBJS) $(TOKENIZER_OBJS) | $(BUILD_DIR)
+$(TEST_TOKENIZER_BIN): $(TEST_TOKENIZER_OBJS) $(CORE_OBJS) $(TOKENIZER_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_TOKENIZER_OBJS) $(CORE_OBJS) $(TOKENIZER_OBJS) $(LDLIBS) -lm -o $@
 
-$(TEST_HF_IMPORT_BIN): $(TEST_HF_IMPORT_OBJS) $(CORE_OBJS) $(TOKENIZER_OBJS) | $(BUILD_DIR)
+$(TEST_HF_IMPORT_BIN): $(TEST_HF_IMPORT_OBJS) $(CORE_OBJS) $(TOKENIZER_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_HF_IMPORT_OBJS) $(CORE_OBJS) $(TOKENIZER_OBJS) $(LDLIBS) -o $@ -lm
 
 # Inject startup failures only into the threading test executable.
 THREAD_TEST_WRAPS := calloc pthread_create pthread_join pthread_mutex_init \
 	pthread_mutex_destroy pthread_cond_init pthread_cond_destroy
-$(TEST_THREADING_BIN): $(TEST_THREADING_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) | $(BUILD_DIR)
+$(TEST_THREADING_BIN): $(TEST_THREADING_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(foreach fn,$(THREAD_TEST_WRAPS),-Wl,--wrap=$(fn)) $(TEST_THREADING_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LDLIBS) -lm -lpthread -o $@
 
-$(TEST_GOLDEN_BIN): $(TEST_GOLDEN_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) | $(BUILD_DIR)
+$(TEST_GOLDEN_BIN): $(TEST_GOLDEN_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_GOLDEN_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LDLIBS) -lm -lpthread -o $@
 
-$(OBJ_DIR)/%.o: %.c | $(OBJ_DIR)
+$(OBJ_DIR)/%.o: %.c $(COMPILE_CONFIG) | $(OBJ_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(TESTING_OBJ_DIR)/%.o: %.c | $(TESTING_OBJ_DIR)
+$(TESTING_OBJ_DIR)/%.o: %.c $(COMPILE_CONFIG) | $(TESTING_OBJ_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) -Itests/support -DLIS_TESTING $(CFLAGS) -MMD -MP -c $< -o $@
 
 # Per-TU AVX flags. Only cpu_avx.c compiles with -mavx2 -mfma -mf16c so the
 # rest of the binary is safe to load on pre-AVX2 hardware.
-$(OBJ_DIR)/srcs/backend/cpu_avx.o: srcs/backend/cpu_avx.c | $(OBJ_DIR)
+$(OBJ_DIR)/srcs/backend/cpu_avx.o: srcs/backend/cpu_avx.c $(COMPILE_CONFIG) | $(OBJ_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(AVX_CFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD_DIR) $(OBJ_DIR) $(TESTING_OBJ_DIR):
 	mkdir -p $@
 
-test: build $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN) $(TEST_TOKENIZER_BIN) $(TEST_HF_IMPORT_BIN) $(TEST_THREADING_BIN) $(TEST_GOLDEN_BIN) verify-test-isolation verify-golden-source
+test: build $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN) $(TEST_TOKENIZER_BIN) $(TEST_HF_IMPORT_BIN) $(TEST_THREADING_BIN) $(TEST_GOLDEN_BIN) verify-test-isolation verify-golden-source verify-build-transitions
 	$(BIN) --help >/dev/null
 	$(TEST_BIN)
 	$(TEST_LOADER_BIN)
@@ -287,6 +329,14 @@ verify-test-isolation: $(BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN)
 		--production-obj-dir $(OBJ_DIR) \
 		--testing-obj-dir $(TESTING_OBJ_DIR)
 
+# Recompute the reference logits and compare them with the committed header.
+verify-golden-source:
+	python3 tests/golden/generate_golden.py --check
+
+# Builds in temporary copies; does not read or replace this tree's outputs.
+verify-build-transitions:
+	python3 tests/verification/check_build_transitions.py
+
 # Compare token IDs with those recorded from the HuggingFace library.
 verify-tokenizer-ids: $(TEST_HF_IMPORT_BIN)
 	@if [ -z "$(strip $(VERIFY_MODEL))" ] || [ -z "$(strip $(VERIFY_QWEN3_MODEL))" ]; then \
@@ -296,10 +346,6 @@ verify-tokenizer-ids: $(TEST_HF_IMPORT_BIN)
 	LIS_TEST_LLAMA3_TOKENIZER="$(VERIFY_HF_TOKENIZER_PATH)" \
 	LIS_TEST_QWEN3_TOKENIZER="$(VERIFY_QWEN3_MODEL)/tokenizer.json" \
 		$(TEST_HF_IMPORT_BIN)
-
-# Recompute the reference logits and compare them with the committed header.
-verify-golden-source:
-	python3 tests/golden/generate_golden.py --check
 
 verify-token-parity: $(BIN)
 	@if [ -z "$(strip $(VERIFY_MODEL))" ]; then \
@@ -365,6 +411,6 @@ bench: $(BIN)
 		--out-json tests/perf/results.json
 
 clean:
-	rm -rf $(OBJ_DIR) $(TESTING_OBJ_DIR) $(BIN) $(BIN_PROVENANCE) $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN) $(TEST_TOKENIZER_BIN) $(TEST_HF_IMPORT_BIN) $(TEST_THREADING_BIN) $(TEST_GOLDEN_BIN)
+	rm -rf $(OBJ_DIR) $(TESTING_OBJ_DIR) $(BIN) $(BIN_PROVENANCE) $(COMPILE_CONFIG) $(LINK_CONFIG) $(SOURCE_REVISION) $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN) $(TEST_TOKENIZER_BIN) $(TEST_HF_IMPORT_BIN) $(TEST_THREADING_BIN) $(TEST_GOLDEN_BIN)
 
 -include $(DEPS)
