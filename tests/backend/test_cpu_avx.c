@@ -280,6 +280,41 @@ cleanup:
     free(out_avx);
 }
 
+/* A non-aligned payload and nine columns exercise both packed loads and
+ * the scalar tail in each row. */
+static void test_unaligned_weight(lis_thread_pool *pool, lis_dtype dtype)
+{
+    enum { rows = 2, cols = 9 };
+    _Alignas(float) unsigned char bytes[rows * cols * sizeof(float) + 1];
+    const size_t width = dtype == LIS_DTYPE_F32 ? sizeof(float) : sizeof(uint16_t);
+    float input[cols], ref[cols], avx[cols];
+    lis_loaded_tensor tensor;
+    size_t i;
+
+    for (i = 0; i < rows * cols; ++i) {
+        const float value = (float)i - 5.0f;
+        unsigned char *dst = bytes + 1 + i * width;
+
+        if (dtype == LIS_DTYPE_F32) {
+            memcpy(dst, &value, sizeof(value));
+        } else {
+            const uint16_t bits = dtype == LIS_DTYPE_F16 ?
+                f32_to_f16_bits(value) : f32_to_bf16_bits(value);
+            memcpy(dst, &bits, sizeof(bits));
+        }
+    }
+    for (i = 0; i < cols; ++i) input[i] = (float)(i + 1);
+    tensor = make_weight_tensor(dtype, rows, cols, bytes + 1, rows * cols * width);
+    lis_matvec_reference(&tensor, input, rows, cols, ref, pool);
+    lis_matvec_avx2_fma(&tensor, input, rows, cols, avx, pool);
+    compare_with_tolerance("unaligned matvec", rows, cols, ref, avx);
+
+    tensor = make_weight_tensor(dtype, 1, cols, bytes + 1, cols * width);
+    lis_rms_norm_reference(input, &tensor, cols, 1.0e-5f, ref, pool);
+    lis_rms_norm_avx2(input, &tensor, cols, 1.0e-5f, avx, pool);
+    compare_with_tolerance("unaligned RMSNorm", cols, 1, ref, avx);
+}
+
 /* Check both kernels against the RMSNorm formula evaluated in double. */
 static void test_rms_norm_eps(lis_thread_pool *pool, lis_dtype dtype)
 {
@@ -713,6 +748,11 @@ int main(void)
     test_rms_norm_eps(pool, LIS_DTYPE_BF16);
     if (features->f16c) {
         test_rms_norm_eps(pool, LIS_DTYPE_F16);
+    }
+    test_unaligned_weight(pool, LIS_DTYPE_F32);
+    test_unaligned_weight(pool, LIS_DTYPE_BF16);
+    if (features->f16c) {
+        test_unaligned_weight(pool, LIS_DTYPE_F16);
     }
 
     {

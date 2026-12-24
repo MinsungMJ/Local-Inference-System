@@ -565,7 +565,7 @@ Design invariants:
   relative / `1e-6` absolute tolerance with the reduction-noise cap. End-to-end
   token parity on a documented fixed prompt is the final acceptance gate; if
   FMA rounding drifts token output, the offending kernel is reworked.
-- Alignment contract: AVX kernels use unaligned loads. Safetensors mappings provide only 4-byte alignment and AVX2 unaligned loads are effectively free on Haswell and later. KV cache allocations may later be lifted to 64-byte alignment without changing this contract.
+- Alignment contract: AVX kernels use unaligned loads. Safetensors payloads start at `8 + header_len` and carry no alignment guarantee, so scalar tails and the reference path read weights through `memcpy`-based helpers instead of dereferencing typed pointers. AVX2 unaligned loads are effectively free on Haswell and later. KV cache allocations may later be lifted to 64-byte alignment without changing this contract.
 - Build contract: `-mavx2 -mfma -mf16c` apply strictly to `srcs/backend/cpu_avx.o`. Global `CFLAGS` remain generic. `make SIMD=off` drops the AVX TUs entirely and defines `-DLIS_DISABLE_AVX`, producing a binary with zero AVX instructions.
 - Threading composition: SIMD runs inside each thread's chunk. Fork-join
   dispatch is unchanged; AVX kernels must be correct under concurrent

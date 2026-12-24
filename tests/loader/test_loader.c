@@ -97,6 +97,52 @@ static void test_probe_and_load_safetensors(void)
     remove(path);
 }
 
+static void test_f32_payload_offsets(void)
+{
+    const char *path = "srcs/libs/test_f32_offsets.safetensors";
+    const lis_model_source source = lis_model_source_from_path(path);
+    const float data[] = { -1.0f, 3.25f };
+    char header[128] =
+        "{\"lis.validation_logits\":{\"dtype\":\"F32\",\"shape\":[1,2],"
+        "\"data_offsets\":[0,8]}}";
+    const size_t base = strlen(header);
+    size_t pad;
+
+    for (pad = 0; pad < 4; ++pad) {
+        lis_loaded_model model = { 0 };
+        lis_status status;
+
+        memset(header + base, ' ', pad);
+        expect_status("write padded header",
+                      write_safetensors_file(path, header,
+                                             (const unsigned char *)data,
+                                             sizeof(data)), LIS_STATUS_OK);
+        status = lis_loader_load(&source, &model);
+        expect_status("load padded header", status, LIS_STATUS_OK);
+        if (status == LIS_STATUS_OK) {
+            const lis_tensor_view *view = &model.tensors[0].view;
+
+            expect_size("payload offset", (uintptr_t)view->data % 4,
+                        (base + pad) % 4);
+            expect_size("payload bytes", view->byte_len, sizeof(data));
+            if (view->byte_len == sizeof(data) &&
+                memcmp(view->data, data, sizeof(data)) != 0) {
+                fprintf(stderr, "payload changed with padding %zu\n", pad);
+                ++g_failures;
+            }
+        }
+        lis_loaded_model_destroy(&model);
+        expect_status("write short payload",
+                      write_safetensors_file(path, header,
+                                             (const unsigned char *)data,
+                                             sizeof(data) - 1), LIS_STATUS_OK);
+        expect_status("reject short payload", lis_loader_load(&source, &model),
+                      LIS_STATUS_FORMAT);
+        lis_loaded_model_destroy(&model);
+    }
+    remove(path);
+}
+
 static void test_load_safetensors_precision_dtypes(void)
 {
     const char *path = "srcs/libs/test_precision_dtypes.safetensors";
@@ -1624,6 +1670,7 @@ static void test_hf_qwen3_dense_import(void)
 int main(void)
 {
     test_probe_and_load_safetensors();
+    test_f32_payload_offsets();
     test_load_safetensors_precision_dtypes();
     test_malformed_and_unsupported_safetensors();
     test_unsupported_pytorch_path();

@@ -1,12 +1,28 @@
 #include "lis/backend.h"
 
 #include <stddef.h>
+#include <string.h>
+
+/* Borrowed tensor storage (including a safetensors payload following its
+ * variable-length header) is byte-addressed, with no F32 alignment promise. */
+static float lis_read_f32(const unsigned char *data, size_t index)
+{
+    float value;
+
+    memcpy(&value, data + index * sizeof(value), sizeof(value));
+    return value;
+}
+
+static void lis_write_f32(unsigned char *data, size_t index, float value)
+{
+    memcpy(data + index * sizeof(value), &value, sizeof(value));
+}
 
 static lis_status lis_cpu_reference_add(const lis_operator_binary *request)
 {
-    const float *lhs = request->lhs.data;
-    const float *rhs = request->rhs.data;
-    float *out = request->out->storage.data;
+    const unsigned char *lhs = request->lhs.data;
+    const unsigned char *rhs = request->rhs.data;
+    unsigned char *out = request->out->storage.data;
     size_t count = 0;
     size_t index;
     lis_status status;
@@ -17,7 +33,8 @@ static lis_status lis_cpu_reference_add(const lis_operator_binary *request)
     }
 
     for (index = 0; index < count; ++index) {
-        out[index] = lhs[index] + rhs[index];
+        lis_write_f32(out, index, lis_read_f32(lhs, index) +
+                                  lis_read_f32(rhs, index));
     }
 
     return LIS_STATUS_OK;
@@ -25,9 +42,9 @@ static lis_status lis_cpu_reference_add(const lis_operator_binary *request)
 
 static lis_status lis_cpu_reference_matmul(const lis_operator_matmul *request)
 {
-    const float *lhs = request->lhs.data;
-    const float *rhs = request->rhs.data;
-    float *out = request->out->storage.data;
+    const unsigned char *lhs = request->lhs.data;
+    const unsigned char *rhs = request->rhs.data;
+    unsigned char *out = request->out->storage.data;
     const size_t rows = request->lhs.shape.dims[0];
     const size_t inner = request->lhs.shape.dims[1];
     const size_t cols = request->rhs.shape.dims[1];
@@ -41,10 +58,10 @@ static lis_status lis_cpu_reference_matmul(const lis_operator_matmul *request)
             size_t inner_index;
 
             for (inner_index = 0; inner_index < inner; ++inner_index) {
-                sum += lhs[row * inner + inner_index] *
-                       rhs[inner_index * cols + col];
+                sum += lis_read_f32(lhs, row * inner + inner_index) *
+                       lis_read_f32(rhs, inner_index * cols + col);
             }
-            out[row * cols + col] = sum;
+            lis_write_f32(out, row * cols + col, sum);
         }
     }
 

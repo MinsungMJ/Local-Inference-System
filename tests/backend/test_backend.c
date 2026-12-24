@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 static int g_failures;
 
@@ -37,25 +38,25 @@ static lis_tensor_shape make_shape(size_t rank, const size_t *dims)
     return shape;
 }
 
-static lis_tensor_view make_view(lis_tensor_shape shape, const float *data,
+static lis_tensor_view make_view(lis_tensor_shape shape, const void *data,
                                  size_t count)
 {
     lis_tensor_view view = { 0 };
 
     expect_status("make test view",
                   lis_tensor_view_from_borrowed(LIS_DTYPE_F32, &shape, data,
-                                                count * sizeof(*data), &view),
+                                                count * sizeof(float), &view),
                   LIS_STATUS_OK);
     return view;
 }
 
-static lis_tensor make_output(lis_tensor_shape shape, float *data, size_t count)
+static lis_tensor make_output(lis_tensor_shape shape, void *data, size_t count)
 {
     lis_tensor tensor = { 0 };
 
     expect_status("make test output",
                   lis_tensor_init_borrowed(LIS_DTYPE_F32, &shape, data,
-                                           count * sizeof(*data), &tensor),
+                                           count * sizeof(float), &tensor),
                   LIS_STATUS_OK);
     return tensor;
 }
@@ -104,6 +105,54 @@ static void test_matmul(void)
     expect_float("matmul 1", out_data[1], 64.0f);
     expect_float("matmul 2", out_data[2], 139.0f);
     expect_float("matmul 3", out_data[3], 154.0f);
+}
+
+static void test_borrowed_f32_offsets(void)
+{
+    const size_t dims[] = { 2, 2 };
+    const lis_tensor_shape shape = make_shape(2, dims);
+    const float a[] = { 1, 2, 3, 4 };
+    const float b[] = { 5, 6, 7, 8 };
+    const float sum[] = { 6, 8, 10, 12 };
+    const float product[] = { 19, 22, 43, 50 };
+    _Alignas(float) unsigned char lhs[sizeof(a) + 4];
+    _Alignas(float) unsigned char rhs[sizeof(b) + 4];
+    _Alignas(float) unsigned char output[sizeof(sum) + 8];
+    unsigned char expected[sizeof(output)];
+    size_t i, j, k;
+
+    for (i = 0; i < 4; ++i) {
+        memcpy(lhs + i, a, sizeof(a));
+        for (j = 0; j < 4; ++j) {
+            memcpy(rhs + j, b, sizeof(b));
+            for (k = 0; k < 4; ++k) {
+                lis_tensor_view l = make_view(shape, lhs + i, 4);
+                lis_tensor_view r = make_view(shape, rhs + j, 4);
+                lis_tensor out = make_output(shape, output + 4 + k, 4);
+                lis_operator_request op = lis_operator_make_add(l, r, &out);
+
+                memset(expected, 0xa5, sizeof(expected));
+                memset(output, 0xa5, sizeof(output));
+                memcpy(expected + 4 + k, sum, sizeof(sum));
+                expect_status("borrowed add",
+                              lis_operator_execute(lis_backend_cpu_reference(), &op),
+                              LIS_STATUS_OK);
+                if (memcmp(output, expected, sizeof(output)) != 0) {
+                    fprintf(stderr, "add result or guard mismatch %zu/%zu/%zu\n", i, j, k);
+                    ++g_failures;
+                }
+                op = lis_operator_make_matmul(l, r, &out);
+                memcpy(expected + 4 + k, product, sizeof(product));
+                expect_status("borrowed matmul",
+                              lis_operator_execute(lis_backend_cpu_reference(), &op),
+                              LIS_STATUS_OK);
+                if (memcmp(output, expected, sizeof(output)) != 0) {
+                    fprintf(stderr, "matmul result or guard mismatch %zu/%zu/%zu\n", i, j, k);
+                    ++g_failures;
+                }
+            }
+        }
+    }
 }
 
 static void test_validation(void)
@@ -201,6 +250,7 @@ int main(void)
 {
     test_add();
     test_matmul();
+    test_borrowed_f32_offsets();
     test_validation();
     test_backend_boundary();
 

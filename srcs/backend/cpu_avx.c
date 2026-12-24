@@ -46,7 +46,8 @@ static void lis_matvec_row_f32(const float *row, const float *input,
         float sum = lis_horizontal_sum_ps(acc);
 
         for (; col < cols; ++col) {
-            sum += row[col] * input[col];
+            sum += lis_dtype_scalar_read_f32(LIS_DTYPE_F32, row, col) *
+                   input[col];
         }
         *out = sum;
     }
@@ -71,11 +72,8 @@ static void lis_matvec_row_bf16(const uint16_t *row, const float *input,
         float sum = lis_horizontal_sum_ps(acc);
 
         for (; col < cols; ++col) {
-            const uint32_t bits = (uint32_t)row[col] << 16;
-            float promoted = 0.0f;
-
-            __builtin_memcpy(&promoted, &bits, sizeof(promoted));
-            sum += promoted * input[col];
+            sum += lis_dtype_scalar_read_f32(LIS_DTYPE_BF16, row, col) *
+                   input[col];
         }
         *out = sum;
     }

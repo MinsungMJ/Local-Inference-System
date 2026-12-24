@@ -207,7 +207,7 @@ length, generated-token count, and limitations alongside any published numbers.
 - **Dispatch, not replacement.** AVX runs alongside reference; both remain linkable. A runtime switch toggles between them.
 - **No AVX in headers.** Only `srcs/backend/cpu_avx.c` (and `srcs/backend/cpu_avx512.c`) may include `<immintrin.h>`. Callers and shared headers stay AVX-clean.
 - **Per-TU flags only.** `-mavx2 -mfma -mf16c` apply exclusively to the AVX TUs. Global `CFLAGS` stay generic so the binary loads on pre-AVX2 hardware.
-- **Unaligned loads.** AVX kernels use `_mm256_loadu_ps` / `_mm512_loadu_ps`. Tensor buffers from the safetensors mapping are 4-byte aligned and unaligned loads on Haswell and later cost nothing extra.
+- **Unaligned loads.** AVX kernels use `_mm256_loadu_ps` / `_mm512_loadu_ps`. Safetensors payloads have no alignment guarantee, so scalar tails read weights with `lis_dtype_scalar_read_f32`. Unaligned loads on Haswell and later cost nothing extra.
 - **No new runtime state.** The dispatch table is the only new global; it is populated once at `lis_runtime_init`.
 - **Composes with threading.** AVX runs inside each thread's chunk. The AVX
   kernels are pure functions of their inputs; there is no shared mutable state
