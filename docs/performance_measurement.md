@@ -125,6 +125,26 @@ Convenience target: `make bench` invokes the harness when `BENCH_MODEL` is
 explicitly set:
 `BENCH_MODEL=/path/to/plain-rope-llama make bench`
 
+## Comparing two builds
+
+`tests/perf/compare_binaries.py` runs two or more LIS binaries in turn on the
+same prompts and prints the median and range of each metric:
+
+```bash
+python3 tests/perf/compare_binaries.py \
+  --bin before=/path/to/old/lis --bin after=srcs/libs/lis \
+  --model /path/to/model --threads 1 8 --artifacts none report all
+```
+
+- Each case has one discarded warm-up run and `--runs` (default 5) measured runs
+  per binary. The order of the binaries is reversed every round.
+- It measures the time from process start to exit and the peak memory use, and
+  prints the part of that time that LIS does not report as `residual_ms`.
+- A change is called `lower` or `higher` only if the two ranges do not overlap.
+  Otherwise it is `within noise`.
+- It exits with 1 if the generated text or the artifacts differ, ignoring
+  timings, the artifact set ID, and the binary fingerprint.
+
 Precision work treats performance effects as measured consequences of the
 documented precision path. It does not add new benchmark modes, metrics, or
 reporting surfaces.
