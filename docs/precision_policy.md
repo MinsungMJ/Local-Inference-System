@@ -96,6 +96,9 @@ Current write conversion behavior:
   `lis_kv_cache_key_ptr` and `lis_kv_cache_value_ptr`.
 - Each stored key/value element is written with the local `lis_scalar_write`
   helper using `runtime->kv_cache.layout.dtype`.
+- BF16 and F16 storage drops the extra bits, which rounds toward zero. F16
+  storage also turns values below the smallest normal F16 (`2^-14`) into zero.
+  The golden tests model both.
 - Current LIS does not change this conversion behavior or introduce a separate
   storage-conversion path.
 

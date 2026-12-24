@@ -11,6 +11,7 @@ documented policy or report a documented unsupported result.
 | Layer | Entry Point | Purpose | Routine |
 |---|---|---|---|
 | Kernel verification | `make verify-kernels` | Compare backend kernel outputs against the reference behavior at focused shapes. The initial implementation reuses `srcs/libs/test_cpu_avx`, but the entry point is intentionally backend-neutral so future non-SIMD kernel checks can live under the same target. | Yes |
+| Independent golden | `srcs/libs/test_golden` | Compare every prefill and decode logit of a tiny two-layer Llama (F32, F16, BF16) and Qwen3 (BF16) models with values from `tests/golden/generate_golden.py`, which shares no code with LIS. Covers both CPU backends, one and three threads, and eps `1e-6`, `1e-5`, and `1.0`. | Yes, through `make test` |
 | CLI regression | `make verify-cli` | Reuse the existing bounded CLI integration tests, including diagnostics and end-to-end validation fixtures. | Yes |
 | LIS Verify differential gate | `make verify-diff` | Run the strict source-bound backend workflow over an explicitly supplied local golden-compatible model. Reference fallback cannot satisfy the optimized gate. | Public-model nightly/release |
 | Token parity | `make verify-token-parity` | Run a fixed Llama-family prompt through the reference path and the default dispatch path, then compare the exact generated token ID sequence. The harness writes a verification snapshot JSON that embeds both core run reports. Requires the documented local model artifacts. | Model-backed routine |
@@ -62,6 +63,39 @@ token-parity regression and the kernel/path must be investigated.
 HuggingFace `tokenizers` library. It needs a Llama 3 and a Qwen3
 `tokenizer.json`; the recorded inputs are synthetic. See
 [the tokenizer scope](hf_tokenizer_compat.md#reference-ids).
+
+## Independent Golden
+
+Backend comparisons cannot detect a mistake that both backends share. The
+golden suite can, because its expected values come from a separate
+standard-library Python implementation of the published Llama and Qwen3
+definitions.
+
+- A value matches when `abs(a - b) <= 1e-6 + 1e-4 * max(abs(a), abs(b))`.
+  There is no allowance for a share of mismatching values.
+- The header also holds the results of deliberately wrong models: each norm
+  site ignoring eps, a wrong KV-head mapping, swapped RoPE positions, a missing
+  causal mask, KV storage that rounds to nearest, and missing Q/K norms. The suite fails if LIS matches one of them.
+- `make verify-golden-source` recomputes the values and compares them with the
+  committed header. Never regenerate the header to make a failing LIS test
+  pass; change it only when the model definition or the calculator is wrong.
+- This is a definition-level check on a tiny synthetic model. It is not a claim
+  of parity with HuggingFace output on real models.
+
+| Fixture property | Value |
+|---|---|
+| Models | Two layers, vocabulary 11. Llama in F32, F16, and BF16; Qwen3 in BF16 with projection widths that differ from `hidden_size` |
+| Weights | Integer formulas in `weight`, repeated in `test_golden.c`. No model file is involved |
+| Input | Six token IDs per model: four prefilled, two decoded one at a time |
+| Generator | `tests/golden/generate_golden.py`, Python standard library only (made with Python 3.12) |
+| Arithmetic | Double precision with exactly rounded sums, over the whole sequence at once |
+| Storage step | F16 and BF16 keys and values round toward zero, and small F16 values become zero, as in `docs/precision_policy.md` |
+| Tolerance | The same formula for all dtypes; no dtype has a wider limit |
+| Usage rights | Synthetic data written for this repository, under its license |
+| Fixture | `tests/golden/golden_data.h` |
+
+The generator refuses a fixture in which any stored key or value lies so close
+to a rounding step that normal FP32 error could change the stored value.
 
 ## Token-Parity Case
 

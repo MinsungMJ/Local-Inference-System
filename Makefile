@@ -31,6 +31,7 @@ TEST_CLI_BIN := $(BUILD_DIR)/test_cli
 TEST_TOKENIZER_BIN := $(BUILD_DIR)/test_tokenizer
 TEST_HF_IMPORT_BIN := $(BUILD_DIR)/test_hf_import
 TEST_THREADING_BIN := $(BUILD_DIR)/test_threading
+TEST_GOLDEN_BIN := $(BUILD_DIR)/test_golden
 
 APP_SRCS := \
 	srcs/cli/main.c \
@@ -113,6 +114,9 @@ TEST_HF_IMPORT_SRCS := \
 TEST_THREADING_SRCS := \
 	tests/runtime/test_threading.c
 
+TEST_GOLDEN_SRCS := \
+	tests/golden/test_golden.c
+
 TEST_CONTROL_SRCS := \
 	tests/support/lis_test_controls.c
 
@@ -131,6 +135,7 @@ TEST_CLI_OBJS := $(TEST_CLI_SRCS:%.c=$(TESTING_OBJ_DIR)/%.o)
 TEST_TOKENIZER_OBJS := $(TEST_TOKENIZER_SRCS:%.c=$(OBJ_DIR)/%.o)
 TEST_HF_IMPORT_OBJS := $(TEST_HF_IMPORT_SRCS:%.c=$(OBJ_DIR)/%.o)
 TEST_THREADING_OBJS := $(TEST_THREADING_SRCS:%.c=$(OBJ_DIR)/%.o)
+TEST_GOLDEN_OBJS := $(TEST_GOLDEN_SRCS:%.c=$(OBJ_DIR)/%.o)
 
 TEST_CONTROL_OBJS := $(TEST_CONTROL_SRCS:%.c=$(TESTING_OBJ_DIR)/%.o)
 TESTING_CORE_OBJS := \
@@ -153,12 +158,13 @@ OBJS := $(APP_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) \
 	$(RUNTIME_OBJS) $(TEST_OBJS) $(TEST_LOADER_OBJS) $(TEST_BACKEND_OBJS) \
 	$(TEST_CPU_AVX_OBJS) $(TEST_RUNTIME_OBJS) $(TOKENIZER_OBJS) \
 	$(TEST_CLI_OBJS) $(TEST_TOKENIZER_OBJS) $(TEST_HF_IMPORT_OBJS) \
-	$(TEST_THREADING_OBJS) $(TEST_CONTROL_OBJS) $(TESTING_AFFECTED_OBJS)
+	$(TEST_THREADING_OBJS) $(TEST_GOLDEN_OBJS) $(TEST_CONTROL_OBJS) \
+	$(TESTING_AFFECTED_OBJS)
 DEPS := $(OBJS:.o=.d)
 
 .PHONY: all build test docs clean bench verify verify-kernels verify-cli \
 	verify-diff verify-test-isolation verify-tokenizer-ids verify-token-parity \
-	verify-qwen3-sanity verify-perf-smoke
+	verify-qwen3-sanity verify-perf-smoke verify-golden-source
 
 # Default build/test do not require model artifacts. Model-backed validation
 # and benchmarks are optional local/manual gates driven by explicit env vars.
@@ -219,6 +225,9 @@ THREAD_TEST_WRAPS := calloc pthread_create pthread_join pthread_mutex_init \
 $(TEST_THREADING_BIN): $(TEST_THREADING_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(foreach fn,$(THREAD_TEST_WRAPS),-Wl,--wrap=$(fn)) $(TEST_THREADING_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LDLIBS) -lm -lpthread -o $@
 
+$(TEST_GOLDEN_BIN): $(TEST_GOLDEN_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) | $(BUILD_DIR)
+	$(CC) $(LDFLAGS) $(TEST_GOLDEN_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) $(RUNTIME_OBJS) $(LDLIBS) -lm -lpthread -o $@
+
 $(OBJ_DIR)/%.o: %.c | $(OBJ_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -236,7 +245,7 @@ $(OBJ_DIR)/srcs/backend/cpu_avx.o: srcs/backend/cpu_avx.c | $(OBJ_DIR)
 $(BUILD_DIR) $(OBJ_DIR) $(TESTING_OBJ_DIR):
 	mkdir -p $@
 
-test: build $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN) $(TEST_TOKENIZER_BIN) $(TEST_HF_IMPORT_BIN) $(TEST_THREADING_BIN) verify-test-isolation
+test: build $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN) $(TEST_TOKENIZER_BIN) $(TEST_HF_IMPORT_BIN) $(TEST_THREADING_BIN) $(TEST_GOLDEN_BIN) verify-test-isolation verify-golden-source
 	$(BIN) --help >/dev/null
 	$(TEST_BIN)
 	$(TEST_LOADER_BIN)
@@ -247,6 +256,7 @@ test: build $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BI
 	$(TEST_TOKENIZER_BIN)
 	$(TEST_HF_IMPORT_BIN)
 	$(TEST_THREADING_BIN)
+	$(TEST_GOLDEN_BIN)
 
 verify: verify-kernels verify-cli
 
@@ -286,6 +296,10 @@ verify-tokenizer-ids: $(TEST_HF_IMPORT_BIN)
 	LIS_TEST_LLAMA3_TOKENIZER="$(VERIFY_HF_TOKENIZER_PATH)" \
 	LIS_TEST_QWEN3_TOKENIZER="$(VERIFY_QWEN3_MODEL)/tokenizer.json" \
 		$(TEST_HF_IMPORT_BIN)
+
+# Recompute the reference logits and compare them with the committed header.
+verify-golden-source:
+	python3 tests/golden/generate_golden.py --check
 
 verify-token-parity: $(BIN)
 	@if [ -z "$(strip $(VERIFY_MODEL))" ]; then \
@@ -351,6 +365,6 @@ bench: $(BIN)
 		--out-json tests/perf/results.json
 
 clean:
-	rm -rf $(OBJ_DIR) $(TESTING_OBJ_DIR) $(BIN) $(BIN_PROVENANCE) $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN) $(TEST_TOKENIZER_BIN) $(TEST_HF_IMPORT_BIN) $(TEST_THREADING_BIN)
+	rm -rf $(OBJ_DIR) $(TESTING_OBJ_DIR) $(BIN) $(BIN_PROVENANCE) $(TEST_BIN) $(TEST_LOADER_BIN) $(TEST_BACKEND_BIN) $(TEST_CPU_AVX_BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN) $(TEST_TOKENIZER_BIN) $(TEST_HF_IMPORT_BIN) $(TEST_THREADING_BIN) $(TEST_GOLDEN_BIN)
 
 -include $(DEPS)
