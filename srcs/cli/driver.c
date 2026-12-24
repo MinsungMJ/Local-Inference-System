@@ -1362,33 +1362,49 @@ static int lis_cli_token_is_suppressed_control(
            lis_cli_token_text_has_reserved_prefix(tok, token_id);
 }
 
+/* The tokens emitted so far, as one bit per vocabulary ID. */
+typedef struct {
+    uint8_t *bits;
+    size_t vocab_size;
+} lis_cli_token_set;
+
+static lis_status lis_cli_token_set_init(lis_cli_token_set *set,
+                                         size_t vocab_size)
+{
+    set->bits = calloc(vocab_size / 8U + (vocab_size % 8U != 0U), 1U);
+    set->vocab_size = set->bits != NULL ? vocab_size : 0U;
+    return set->bits != NULL ? LIS_STATUS_OK : LIS_STATUS_NO_MEMORY;
+}
+
+static void lis_cli_token_set_destroy(lis_cli_token_set *set)
+{
+    free(set->bits);
+    memset(set, 0, sizeof(*set));
+}
+
+static lis_status lis_cli_token_set_add(lis_cli_token_set *set,
+                                        size_t token_id)
+{
+    if (token_id >= set->vocab_size) {
+        return LIS_STATUS_LIMIT_EXCEEDED;
+    }
+    set->bits[token_id / 8U] |= (uint8_t)(1U << (token_id % 8U));
+    return LIS_STATUS_OK;
+}
+
 static int lis_cli_token_is_penalized(const lis_cli_selection_policy *policy,
-                                      const size_t *generated_tokens,
-                                      size_t generated_count,
+                                      const lis_cli_token_set *generated,
                                       size_t token_id)
 {
-    size_t index;
-
-    if (policy->repetition_penalty == 1.0f) {
-        return 0;
-    }
-    for (index = 0; index < generated_count; ++index) {
-        if (generated_tokens[index] == token_id) {
-            return 1;
-        }
-    }
-    return 0;
+    return policy->repetition_penalty != 1.0f &&
+           token_id < generated->vocab_size &&
+           (generated->bits[token_id / 8U] >> (token_id % 8U) & 1U) != 0U;
 }
 
 static float lis_cli_apply_repetition_penalty(
-    const lis_cli_selection_policy *policy,
-    float logit,
-    const size_t *generated_tokens,
-    size_t generated_count,
-    size_t token_id)
+    const lis_cli_selection_policy *policy, float logit, int penalized)
 {
-    if (!lis_cli_token_is_penalized(policy, generated_tokens, generated_count,
-                                    token_id)) {
+    if (!penalized) {
         return logit;
     }
     if (logit > 0.0f) {
@@ -1410,8 +1426,7 @@ static void lis_cli_extract_topk_candidates(
     const float *logits,
     size_t vocab_size,
     const lis_tokenizer *tok,
-    const size_t *generated_tokens,
-    size_t generated_count,
+    const lis_cli_token_set *generated,
     size_t selected_token_id,
     lis_cli_topk_result *out_topk)
 {
@@ -1442,7 +1457,8 @@ static void lis_cli_extract_topk_candidates(
             adjusted = -INFINITY;
         } else {
             adjusted = lis_cli_apply_repetition_penalty(
-                policy, raw, generated_tokens, generated_count, index);
+                policy, raw,
+                lis_cli_token_is_penalized(policy, generated, index));
         }
 
         /* Insert into sorted top-k if this candidate qualifies. */
@@ -1483,8 +1499,7 @@ static lis_status lis_cli_select_generation_token(
     size_t vocab_size,
     const lis_model_config *config,
     const lis_tokenizer *tok,
-    const size_t *generated_tokens,
-    size_t generated_count,
+    const lis_cli_token_set *generated,
     size_t *out_token_id,
     int *out_should_stop,
     lis_cli_selection_diagnostics *out_selection)
@@ -1505,10 +1520,8 @@ static lis_status lis_cli_select_generation_token(
     int have_runner_up = 0;
 
     if (policy == NULL || logits == NULL || config == NULL ||
-        out_token_id == NULL || out_should_stop == NULL || vocab_size == 0) {
-        return LIS_STATUS_INVALID_ARGUMENT;
-    }
-    if (generated_tokens == NULL && generated_count > 0) {
+        generated == NULL || out_token_id == NULL ||
+        out_should_stop == NULL || vocab_size == 0) {
         return LIS_STATUS_INVALID_ARGUMENT;
     }
     if (out_selection != NULL) {
@@ -1519,10 +1532,9 @@ static lis_status lis_cli_select_generation_token(
         const int suppressed =
             lis_cli_token_is_suppressed_control(policy, tok, index);
         const int penalized =
-            lis_cli_token_is_penalized(policy, generated_tokens,
-                                       generated_count, index);
+            lis_cli_token_is_penalized(policy, generated, index);
         const float score = lis_cli_apply_repetition_penalty(
-            policy, logits[index], generated_tokens, generated_count, index);
+            policy, logits[index], penalized);
 
         if (suppressed) {
             ++suppressed_count;
@@ -1570,8 +1582,7 @@ static lis_status lis_cli_select_generation_token(
         out_selection->repetition_penalty_changed_selection =
             have_raw_best && raw_best != best;
         out_selection->selected_token_penalized =
-            lis_cli_token_is_penalized(policy, generated_tokens,
-                                       generated_count, best);
+            lis_cli_token_is_penalized(policy, generated, best);
         out_selection->raw_score_selected =
             have_raw_best && best < vocab_size ? logits[best] : 0.0f;
         out_selection->adjusted_score_selected = best_score;
@@ -1825,8 +1836,7 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
                                                  lis_trace_record *trace_record)
 {
     float *logits = NULL;
-    size_t *generated_tokens = NULL;
-    size_t generated_count = 0;
+    lis_cli_token_set generated = { 0 };
     const size_t vocab_size = runtime->metadata.config.vocab_size;
     size_t step;
     int emitted_token = 0;
@@ -1843,14 +1853,10 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
     if (logits == NULL) {
         return LIS_STATUS_NO_MEMORY;
     }
-    if (generation_limit > SIZE_MAX / sizeof(*generated_tokens)) {
+    status = lis_cli_token_set_init(&generated, vocab_size);
+    if (status != LIS_STATUS_OK) {
         free(logits);
-        return LIS_STATUS_OVERFLOW;
-    }
-    generated_tokens = malloc(generation_limit * sizeof(*generated_tokens));
-    if (generated_tokens == NULL) {
-        free(logits);
-        return LIS_STATUS_NO_MEMORY;
+        return status;
     }
 
     for (step = 0; step < generation_limit; ++step) {
@@ -1867,8 +1873,7 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
         }
         status = lis_cli_select_generation_token(
             policy, logits, vocab_size, &runtime->metadata.config, tok,
-            generated_tokens, generated_count, &token_id, &should_stop,
-            &selection);
+            &generated, &token_id, &should_stop, &selection);
         if (status != LIS_STATUS_OK) {
             break;
         }
@@ -1884,8 +1889,7 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
         }
         if (diagnostics_enabled || trace_record != NULL) {
             lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
-                                            generated_tokens, generated_count,
-                                            token_id, &topk);
+                                            &generated, token_id, &topk);
         }
         if (lis_model_config_token_is_eos(&runtime->metadata.config,
                                           token_id)) {
@@ -1948,7 +1952,10 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
                 break;
             }
         }
-        generated_tokens[generated_count++] = token_id;
+        status = lis_cli_token_set_add(&generated, token_id);
+        if (status != LIS_STATUS_OK) {
+            break;
+        }
         if (record != NULL) {
             record->stop_reason = stop_reason;
         }
@@ -1964,7 +1971,7 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
         putchar('\n');
     }
 
-    free(generated_tokens);
+    lis_cli_token_set_destroy(&generated);
     free(logits);
     return status;
 }
@@ -1982,8 +1989,7 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
                                                lis_trace_record *trace_record)
 {
     float *logits = NULL;
-    size_t *generated_tokens = NULL;
-    size_t generated_count = 0;
+    lis_cli_token_set generated = { 0 };
     const size_t vocab_size = runtime->metadata.config.vocab_size;
     lis_cli_prefill_fn prefill = NULL;
     lis_cli_decode_fn decode = NULL;
@@ -2009,14 +2015,10 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
     if (logits == NULL) {
         return LIS_STATUS_NO_MEMORY;
     }
-    if (generation_limit > SIZE_MAX / sizeof(*generated_tokens)) {
+    status = lis_cli_token_set_init(&generated, vocab_size);
+    if (status != LIS_STATUS_OK) {
         free(logits);
-        return LIS_STATUS_OVERFLOW;
-    }
-    generated_tokens = malloc(generation_limit * sizeof(*generated_tokens));
-    if (generated_tokens == NULL) {
-        free(logits);
-        return LIS_STATUS_NO_MEMORY;
+        return status;
     }
 
     for (prompt_idx = 0; prompt_idx < batch->batch_size; ++prompt_idx) {
@@ -2027,7 +2029,7 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
                      batch->batch_size, logits, vocab_size);
     lis_perf_stage_end(perf, LIS_PERF_STAGE_PREFILL, prompt_tokens_total);
     if (status != LIS_STATUS_OK) {
-        free(generated_tokens);
+        lis_cli_token_set_destroy(&generated);
         free(logits);
         return status;
     }
@@ -2043,8 +2045,7 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
 
         status = lis_cli_select_generation_token(
             policy, logits, vocab_size, &runtime->metadata.config, tok,
-            generated_tokens, generated_count, &token_id, &should_stop,
-            &selection);
+            &generated, &token_id, &should_stop, &selection);
         if (status != LIS_STATUS_OK) {
             break;
         }
@@ -2060,8 +2061,7 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
         }
         if (diagnostics_enabled || trace_record != NULL) {
             lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
-                                            generated_tokens, generated_count,
-                                            token_id, &topk);
+                                            &generated, token_id, &topk);
         }
         if (lis_model_config_token_is_eos(&runtime->metadata.config,
                                           token_id)) {
@@ -2148,7 +2148,10 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
                 break;
             }
         }
-        generated_tokens[generated_count++] = token_id;
+        status = lis_cli_token_set_add(&generated, token_id);
+        if (status != LIS_STATUS_OK) {
+            break;
+        }
         if (record != NULL) {
             record->stop_reason = stop_reason;
         }
@@ -2164,7 +2167,7 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
         putchar('\n');
     }
 
-    free(generated_tokens);
+    lis_cli_token_set_destroy(&generated);
     free(logits);
     return status;
 }
@@ -2323,6 +2326,7 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
     size_t prompt_idx;
     lis_cli_prefill_fn prefill = NULL;
     lis_cli_decode_fn decode = NULL;
+    lis_cli_token_set generated = { 0 };
     lis_status status;
 
     if (runtime == NULL || model == NULL || batch == NULL ||
@@ -2339,6 +2343,13 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
     if (logits == NULL) {
         return LIS_STATUS_NO_MEMORY;
     }
+    status = lis_cli_token_set_init(&generated, vocab_size);
+    for (step = 0; status == LIS_STATUS_OK && step < prefix_count; ++step) {
+        status = lis_cli_token_set_add(&generated, prefix_ids[step]);
+    }
+    if (status != LIS_STATUS_OK) {
+        goto out;
+    }
 
     /* Prefill the canonical prompt. */
     for (prompt_idx = 0; prompt_idx < batch->batch_size; ++prompt_idx) {
@@ -2349,8 +2360,7 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
                      batch->batch_size, logits, vocab_size);
     lis_perf_stage_end(perf, LIS_PERF_STAGE_PREFILL, prompt_tokens_total);
     if (status != LIS_STATUS_OK) {
-        free(logits);
-        return status;
+        goto out;
     }
 
     /* Feed each forced prefix token through decode. */
@@ -2383,25 +2393,22 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
                     "lis: forced-prefix error: decode failed at prefix "
                     "step %zu (token %zu): %s\n",
                     step, prefix_ids[step], lis_status_name(status));
-            free(logits);
-            return status;
+            goto out;
         }
     }
 
     /* Score the next token after the forced prefix. */
     status = lis_cli_select_generation_token(
         policy, logits, vocab_size, &runtime->metadata.config, tok,
-        prefix_ids, prefix_count, &token_id, &should_stop, &selection);
+        &generated, &token_id, &should_stop, &selection);
     if (status != LIS_STATUS_OK) {
-        free(logits);
-        return status;
+        goto out;
     }
 
     if (record != NULL) {
         status = lis_cli_execution_record_append_selected(record, token_id);
         if (status != LIS_STATUS_OK) {
-            free(logits);
-            return status;
+            goto out;
         }
         if (lis_model_config_token_is_eos(
                 &runtime->metadata.config, token_id)) {
@@ -2417,8 +2424,7 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
         lis_cli_generation_stop_reason reason = LIS_CLI_STOP_NONE;
 
         lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
-                                        prefix_ids, prefix_count,
-                                        token_id, &topk);
+                                        &generated, token_id, &topk);
         fprintf(stderr,
                 "lis: forced-prefix-info prompt_tokens=%zu "
                 "forced_prefix_tokens=%zu forced_prefix_ids=",
@@ -2439,8 +2445,10 @@ static lis_status lis_cli_run_forced_prefix_diagnostics(
                                            "forced_prefix_next");
     }
 
+out:
+    lis_cli_token_set_destroy(&generated);
     free(logits);
-    return LIS_STATUS_OK;
+    return status;
 }
 
 static const lis_cli_selection_policy *lis_cli_find_selection_policy(

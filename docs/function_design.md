@@ -394,6 +394,8 @@ with the `kv=<dtype>` component of `manifest.runtime.precision_path`.
 - `--selection-policy raw_greedy` disables the penalty and structural-token
   exclusion. `lis_cli_selection_policy` holds the name, the penalty, and the
   exclusion switch; the first table entry is the default.
+- `lis_cli_token_set` holds the emitted tokens of one request as one bit per
+  vocabulary ID, so the penalty check does not slow down as the output grows.
 
 **Prompt Construction and Minimal Diagnostics:**
 
