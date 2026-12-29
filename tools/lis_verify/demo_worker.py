@@ -9,6 +9,7 @@ import stat
 import sys
 
 from .demo_pipeline import build_demo_report
+from .file_access import create_private_file, owned_by_current_user, write_all
 from .product_contract import MAX_REPORT_BYTES
 
 
@@ -22,22 +23,14 @@ def _write_private(path: Path, data: bytes) -> None:
         not stat.S_ISDIR(parent_info.st_mode)
         or stat.S_ISLNK(parent_info.st_mode)
         or stat.S_IMODE(parent_info.st_mode) & 0o077
-        or (hasattr(os, "getuid") and parent_info.st_uid != os.getuid())
+        or not owned_by_current_user(parent_info)
     ):
         raise ValueError("worker output parent is not private and owned")
     if not data or len(data) > MAX_REPORT_BYTES:
         raise ValueError("worker result exceeds its byte bound")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(target, flags, 0o600)
+    fd = create_private_file(target)
     try:
-        os.fchmod(fd, 0o600)
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise OSError("worker result write made no progress")
-            view = view[written:]
+        write_all(fd, data)
         os.fsync(fd)
     except Exception:
         os.close(fd)

@@ -15,11 +15,18 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import tempfile
 from typing import Any, Sequence
 
+from .file_access import (
+    FileRejected,
+    Rejection,
+    open_regular_file,
+    read_regular_file,
+    require_unchanged,
+    write_all,
+)
 from .product_contract import SHA256_RE, canonical_json_bytes
 
 
@@ -86,76 +93,47 @@ def sidecar_path(binary: Path) -> Path:
     return Path(os.fspath(binary) + SIDECAR_SUFFIX)
 
 
-def _open_regular(path: Path) -> tuple[int, os.stat_result]:
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-    flags |= getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(path, flags)
-    except FileNotFoundError as exc:
-        raise ProvenanceUnavailableError(
+_REJECTIONS = {
+    Rejection.UNREADABLE: "cannot open regular input",
+    Rejection.NOT_REGULAR: "input is not a regular file",
+    Rejection.WRONG_OWNER: "input owner is invalid",
+    Rejection.TOO_LARGE: "input exceeds its byte bound",
+}
+
+
+def _rejected(exc: FileRejected, path: Path, action: str) -> ProvenanceError:
+    if exc.reason == Rejection.MISSING:
+        return ProvenanceUnavailableError(
             f"required provenance input is unavailable: {path.name}"
-        ) from exc
-    except OSError as exc:
-        raise ProvenanceError(f"cannot open regular input: {path.name}") from exc
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ProvenanceError(f"input is not a regular file: {path.name}")
-        if hasattr(os, "getuid") and info.st_uid != os.getuid():
-            raise ProvenanceError(f"input owner is invalid: {path.name}")
-        return fd, info
-    except Exception:
-        os.close(fd)
-        raise
+        )
+    message = exc.explain(_REJECTIONS, f"input changed while {action}")
+    return ProvenanceError(f"{message}: {path.name}")
 
 
 def _read_bounded(path: Path, maximum: int) -> bytes:
-    fd, before = _open_regular(path)
     try:
-        data = bytearray()
-        while len(data) <= maximum:
-            chunk = os.read(fd, min(65_536, maximum + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-        after = os.fstat(fd)
-        if (
-            before.st_dev != after.st_dev
-            or before.st_ino != after.st_ino
-            or before.st_size != after.st_size
-            or before.st_mtime_ns != after.st_mtime_ns
-        ):
-            raise ProvenanceError(f"input changed while reading: {path.name}")
-        if len(data) > maximum:
-            raise ProvenanceError(f"input exceeds its byte bound: {path.name}")
-        return bytes(data)
-    finally:
-        os.close(fd)
+        return read_regular_file(path, maximum)
+    except FileRejected as exc:
+        raise _rejected(exc, path, "reading") from exc
 
 
 def hash_regular_file(path: Path) -> tuple[str, int]:
-    fd, before = _open_regular(path)
     try:
-        digest = hashlib.sha256()
-        total = 0
-        while True:
-            chunk = os.read(fd, 1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            digest.update(chunk)
-        after = os.fstat(fd)
-        if (
-            before.st_dev != after.st_dev
-            or before.st_ino != after.st_ino
-            or before.st_size != after.st_size
-            or before.st_mtime_ns != after.st_mtime_ns
-            or total != after.st_size
-        ):
-            raise ProvenanceError(f"input changed while hashing: {path.name}")
-        return "sha256:" + digest.hexdigest(), total
-    finally:
-        os.close(fd)
+        with open_regular_file(path) as (fd, before):
+            digest = hashlib.sha256()
+            total = 0
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                digest.update(chunk)
+            require_unchanged(fd, before)
+            if total != before.st_size:
+                raise FileRejected(Rejection.CHANGED)
+            return "sha256:" + digest.hexdigest(), total
+    except FileRejected as exc:
+        raise _rejected(exc, path, "hashing") from exc
 
 
 def _source_paths(root: Path) -> tuple[Path, ...]:
@@ -358,12 +336,7 @@ def write_build_provenance(path: Path, raw: dict[str, Any]) -> None:
     temporary = Path(temporary_name)
     try:
         os.fchmod(fd, 0o644)
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise ProvenanceError("provenance write made no progress")
-            view = view[written:]
+        write_all(fd, data)
         os.fsync(fd)
         os.close(fd)
         fd = -1

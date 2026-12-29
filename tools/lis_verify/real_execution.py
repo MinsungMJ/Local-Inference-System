@@ -11,6 +11,15 @@ import stat
 from typing import Any, Mapping, Sequence
 
 from .execution import BoundedExecutor, ExecutionResult
+from .file_access import (
+    FileRejected,
+    Rejection,
+    create_private_file,
+    owned_by_current_user,
+    read_regular_file,
+    require_no_symlink,
+    write_all,
+)
 from .model_profile import ModelExecutionProfile, ResolvedModel
 from .pass1_inputs import CanonicalRunReport
 from .pass3_inputs import CanonicalLayerTrace
@@ -63,29 +72,23 @@ def _digest(value: Any) -> str:
 
 
 def _no_symlink_regular(path: Path, *, executable: bool) -> Path:
-    absolute = Path(path).absolute()
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
-        current = current / part
-        try:
-            info = current.lstat()
-        except OSError as exc:
-            raise RealExecutionError(
+    try:
+        absolute = require_no_symlink(path)
+    except FileRejected as exc:
+        raise RealExecutionError(
+            exc.explain(
+                {Rejection.SYMLINK: "symlink binary path components are prohibited"},
                 "binary path is missing or inaccessible",
-                classification="unsupported",
-            ) from exc
-        if stat.S_ISLNK(info.st_mode):
-            raise RealExecutionError(
-                "symlink binary path components are prohibited",
-                classification="unsupported",
-            )
+            ),
+            classification="unsupported",
+        ) from exc
     info = absolute.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise RealExecutionError(
             "binary input is not a regular file",
             classification="unsupported",
         )
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+    if not owned_by_current_user(info):
         raise RealExecutionError(
             "binary input is not owned by the current user",
             classification="unsupported",
@@ -138,20 +141,12 @@ def resolve_backend_binary() -> ResolvedBinary:
 
 
 def _write_private(path: Path, data: bytes) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags, 0o600)
+        fd = create_private_file(path)
     except OSError as exc:
         raise RealExecutionError("cannot create private runtime input") from exc
     try:
-        os.fchmod(fd, 0o600)
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise RealExecutionError("private runtime input write stalled")
-            view = view[written:]
+        write_all(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -160,37 +155,20 @@ def _write_private(path: Path, data: bytes) -> None:
 def _read_runtime_output(path: Path, maximum: int) -> bytes:
     if maximum <= 0 or maximum > MAX_IN_MEMORY_ARTIFACT_BYTES:
         raise ValueError("runtime artifact bound is invalid")
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-    flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise RealExecutionError("required runtime artifact is missing") from exc
-    try:
-        before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode):
-            raise RealExecutionError("runtime artifact is not a regular file")
-        if hasattr(os, "getuid") and before.st_uid != os.getuid():
-            raise RealExecutionError("runtime artifact owner is invalid")
-        data = bytearray()
-        while len(data) <= maximum:
-            chunk = os.read(fd, min(65_536, maximum + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-        after = os.fstat(fd)
-        if (
-            before.st_dev != after.st_dev
-            or before.st_ino != after.st_ino
-            or before.st_size != after.st_size
-            or before.st_mtime_ns != after.st_mtime_ns
-        ):
-            raise RealExecutionError("runtime artifact changed while reading")
-        if len(data) > maximum:
-            raise RealExecutionError("runtime artifact exceeds its byte bound")
-        return bytes(data)
-    finally:
-        os.close(fd)
+        return read_regular_file(path, maximum)
+    except FileRejected as exc:
+        raise RealExecutionError(
+            exc.explain(
+                {
+                    Rejection.NOT_REGULAR: "runtime artifact is not a regular file",
+                    Rejection.WRONG_OWNER: "runtime artifact owner is invalid",
+                    Rejection.CHANGED: "runtime artifact changed while reading",
+                    Rejection.TOO_LARGE: "runtime artifact exceeds its byte bound",
+                },
+                "required runtime artifact is missing",
+            )
+        ) from exc
 
 
 def _fingerprint(value: Any) -> str | None:

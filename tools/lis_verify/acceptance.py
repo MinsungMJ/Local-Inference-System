@@ -8,11 +8,17 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import sys
 from typing import Any, Sequence
 
+from .file_access import (
+    FileRejected,
+    Rejection,
+    create_private_file,
+    read_regular_file,
+    write_all,
+)
 from .orchestrator import AcceptanceManifest, OrchestrationError
 from .product_contract import SHA256_RE, canonical_json_bytes
 from .provenance import hash_regular_file, source_tree_identity
@@ -38,39 +44,16 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _read_private(path: Path) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise AcceptanceManifestError("cannot open acceptance manifest") from exc
-    try:
-        before = os.fstat(fd)
-        if (
-            not stat.S_ISREG(before.st_mode)
-            or stat.S_IMODE(before.st_mode) != 0o600
-            or (hasattr(os, "getuid") and before.st_uid != os.getuid())
-        ):
-            raise AcceptanceManifestError(
-                "acceptance manifest is not a private owned regular file"
-            )
-        data = bytearray()
-        while len(data) <= MAX_BYTES:
-            chunk = os.read(fd, min(65_536, MAX_BYTES + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-        after = os.fstat(fd)
-        if (
-            before.st_dev != after.st_dev
-            or before.st_ino != after.st_ino
-            or before.st_size != after.st_size
-            or before.st_mtime_ns != after.st_mtime_ns
-            or len(data) > MAX_BYTES
-        ):
-            raise AcceptanceManifestError("acceptance manifest changed or is oversized")
-        return bytes(data)
-    finally:
-        os.close(fd)
+        return read_regular_file(path, MAX_BYTES, private=True)
+    except FileRejected as exc:
+        if exc.reason in (Rejection.MISSING, Rejection.UNREADABLE):
+            message = "cannot open acceptance manifest"
+        elif exc.reason in (Rejection.CHANGED, Rejection.TOO_LARGE):
+            message = "acceptance manifest changed or is oversized"
+        else:
+            message = "acceptance manifest is not a private owned regular file"
+        raise AcceptanceManifestError(message) from exc
 
 
 def load_acceptance_manifest(path: Path) -> AcceptanceManifest:
@@ -187,20 +170,12 @@ def freeze_acceptance_manifest(
     }
     data = canonical_json_bytes(raw)
     destination = Path(output)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(destination, flags, 0o600)
+        fd = create_private_file(destination)
     except OSError as exc:
         raise AcceptanceManifestError("cannot create acceptance manifest") from exc
     try:
-        os.fchmod(fd, 0o600)
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise AcceptanceManifestError("acceptance manifest write made no progress")
-            view = view[written:]
+        write_all(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)

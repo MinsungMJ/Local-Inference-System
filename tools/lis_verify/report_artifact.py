@@ -8,6 +8,13 @@ from pathlib import Path
 import secrets
 import stat
 
+from .file_access import (
+    FileRejected,
+    Rejection,
+    create_private_file,
+    read_regular_file,
+    write_all,
+)
 from .product_contract import MAX_REPORT_BYTES, MAX_SUMMARY_BYTES
 from .report_model import VerificationReport
 
@@ -40,15 +47,6 @@ class PreparedReportBundle:
         self.report.discard()
 
 
-def _write_all(fd: int, data: bytes) -> None:
-    view = memoryview(data)
-    while view:
-        written = os.write(fd, view)
-        if written <= 0:
-            raise ArtifactPublicationError("artifact write made no progress")
-        view = view[written:]
-
-
 def prepare_private_artifact(
     final_path: Path,
     data: bytes,
@@ -61,13 +59,10 @@ def prepare_private_artifact(
     if final.exists() or final.is_symlink():
         raise ArtifactPublicationError("artifact overwrite is prohibited")
     temporary = final.parent / f".{final.name}.{secrets.token_hex(8)}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(temporary, flags, 0o600)
+        fd = create_private_file(temporary)
         try:
-            os.fchmod(fd, 0o600)
-            _write_all(fd, data)
+            write_all(fd, data)
             os.fsync(fd)
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
@@ -156,28 +151,20 @@ def publish_report_bundle(bundle: PreparedReportBundle) -> None:
 
 
 def load_report(path: Path) -> VerificationReport:
-    source = Path(path)
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(source, flags)
-    except OSError as exc:
-        raise ArtifactPublicationError("cannot open canonical report") from exc
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ArtifactPublicationError("canonical report is not a regular file")
-        if stat.S_IMODE(info.st_mode) != 0o600:
-            raise ArtifactPublicationError("canonical report is not private")
-        if hasattr(os, "getuid") and info.st_uid != os.getuid():
-            raise ArtifactPublicationError("canonical report owner is invalid")
-        data = bytearray()
-        while len(data) <= MAX_REPORT_BYTES:
-            chunk = os.read(fd, min(65_536, MAX_REPORT_BYTES + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-        if len(data) > MAX_REPORT_BYTES:
-            raise ArtifactPublicationError("canonical report exceeds its byte bound")
-    finally:
-        os.close(fd)
-    return VerificationReport.from_json_bytes(bytes(data))
+        data = read_regular_file(
+            Path(path), MAX_REPORT_BYTES, private=True, stable=False
+        )
+    except FileRejected as exc:
+        raise ArtifactPublicationError(
+            exc.explain(
+                {
+                    Rejection.NOT_REGULAR: "canonical report is not a regular file",
+                    Rejection.NOT_PRIVATE: "canonical report is not private",
+                    Rejection.WRONG_OWNER: "canonical report owner is invalid",
+                    Rejection.TOO_LARGE: "canonical report exceeds its byte bound",
+                },
+                "cannot open canonical report",
+            )
+        ) from exc
+    return VerificationReport.from_json_bytes(data)

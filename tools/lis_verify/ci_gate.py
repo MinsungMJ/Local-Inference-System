@@ -16,6 +16,14 @@ from .acceptance import (
     load_acceptance_manifest,
     verify_acceptance_source,
 )
+from .file_access import (
+    FileRejected,
+    Rejection,
+    owned_by_current_user,
+    read_regular_file,
+    require_no_symlink,
+    write_all,
+)
 from .golden import GoldenManifest, load_manifest, verify_local_model
 from .ledger import LedgerError, load_ledger
 from .product_contract import (
@@ -125,55 +133,37 @@ def validate_golden_report(
 
 
 def _read_summary(path: Path) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise CIGateError("cannot open canonical Markdown summary") from exc
+        data = read_regular_file(path, MAX_SUMMARY_BYTES, private=True)
+    except FileRejected as exc:
+        raise CIGateError(
+            exc.explain(
+                {
+                    Rejection.MISSING: "cannot open canonical Markdown summary",
+                    Rejection.UNREADABLE: "cannot open canonical Markdown summary",
+                    Rejection.CHANGED: (
+                        "canonical Markdown summary changed while reading"
+                    ),
+                },
+                "canonical Markdown summary is not private or bounded",
+            )
+        ) from exc
     try:
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or stat.S_IMODE(info.st_mode) != 0o600
-            or (hasattr(os, "getuid") and info.st_uid != os.getuid())
-            or info.st_size > MAX_SUMMARY_BYTES
-        ):
-            raise CIGateError("canonical Markdown summary is not private or bounded")
-        data = bytearray()
-        while len(data) <= MAX_SUMMARY_BYTES:
-            chunk = os.read(fd, min(65_536, MAX_SUMMARY_BYTES + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-        after = os.fstat(fd)
-        if (
-            info.st_dev != after.st_dev
-            or info.st_ino != after.st_ino
-            or info.st_size != after.st_size
-            or info.st_mtime_ns != after.st_mtime_ns
-        ):
-            raise CIGateError("canonical Markdown summary changed while reading")
-        if len(data) > MAX_SUMMARY_BYTES:
-            raise CIGateError("canonical Markdown summary exceeds its byte bound")
-    finally:
-        os.close(fd)
-    try:
-        return bytes(data).decode("utf-8")
+        return data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise CIGateError("canonical Markdown summary is not UTF-8") from exc
 
 
 def _resolve_attempt(root: Path) -> Path:
-    source = Path(root).absolute()
-    current = Path(source.anchor)
     try:
-        for part in source.parts[1:]:
-            current = current / part
-            info = current.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                raise CIGateError("CI attempt root contains a symlink")
-    except OSError as exc:
-        raise CIGateError("CI attempt root is unavailable") from exc
+        source = require_no_symlink(root)
+    except FileRejected as exc:
+        raise CIGateError(
+            exc.explain(
+                {Rejection.SYMLINK: "CI attempt root contains a symlink"},
+                "CI attempt root is unavailable",
+            )
+        ) from exc
     info = source.lstat()
     if not stat.S_ISDIR(info.st_mode):
         raise CIGateError("CI attempt root is unsafe")
@@ -186,7 +176,7 @@ def _resolve_attempt(root: Path) -> Path:
         stat.S_ISLNK(attempt_info.st_mode)
         or not stat.S_ISDIR(attempt_info.st_mode)
         or stat.S_IMODE(attempt_info.st_mode) != 0o700
-        or (hasattr(os, "getuid") and attempt_info.st_uid != os.getuid())
+        or not owned_by_current_user(attempt_info)
     ):
         raise CIGateError("CI attempt directory is not private and owned")
     return attempt
@@ -292,13 +282,7 @@ def _append_step_summary(path: Path, text: str) -> None:
     except OSError as exc:
         raise CIGateError("cannot open the CI step summary") from exc
     try:
-        data = text.encode("utf-8")
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise CIGateError("CI step summary write made no progress")
-            view = view[written:]
+        write_all(fd, text.encode("utf-8"))
     finally:
         os.close(fd)
 

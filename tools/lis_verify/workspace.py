@@ -9,6 +9,7 @@ import secrets
 import shutil
 import stat
 
+from .file_access import owned_by_current_user
 from .product_contract import (
     ATTEMPT_ID_RE,
     MAX_TEMP_DISK_BYTES,
@@ -66,7 +67,7 @@ def _validate_private_directory(path: Path) -> None:
     info = _lstat(path)
     if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
         raise WorkspaceError("output root is not a real directory")
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+    if not owned_by_current_user(info):
         raise WorkspaceError("output root is not owned by the current user")
     if stat.S_IMODE(info.st_mode) & 0o077:
         raise WorkspaceError("output root must not grant group or other access")
@@ -145,7 +146,7 @@ class AttemptWorkspace:
         runtime_info = _lstat(self.runtime_dir)
         if stat.S_ISLNK(runtime_info.st_mode) or not stat.S_ISDIR(runtime_info.st_mode):
             raise WorkspaceError("runtime workspace is not an owned directory")
-        if hasattr(os, "getuid") and runtime_info.st_uid != os.getuid():
+        if not owned_by_current_user(runtime_info):
             raise WorkspaceError("runtime workspace owner changed")
         total = 0
         for root, directories, files in os.walk(self.runtime_dir, followlinks=False):
@@ -180,7 +181,7 @@ class AttemptWorkspace:
                 if (
                     stat.S_ISLNK(info.st_mode)
                     or not stat.S_ISDIR(info.st_mode)
-                    or (hasattr(os, "getuid") and info.st_uid != os.getuid())
+                    or not owned_by_current_user(info)
                 ):
                     raise WorkspaceError("runtime workspace authority changed")
                 shutil.rmtree(self.runtime_dir)

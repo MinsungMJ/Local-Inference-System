@@ -6,12 +6,18 @@ from dataclasses import dataclass
 import hashlib
 from importlib import resources
 import json
-import os
 from pathlib import Path
 import stat
 import struct
 from typing import Any, Callable
 
+from .file_access import (
+    FileRejected,
+    Rejection,
+    owned_by_current_user,
+    read_regular_file,
+    require_no_symlink,
+)
 from .product_contract import canonical_json_bytes, selection_policy_sha256
 from .provenance import ProvenanceError, hash_regular_file
 
@@ -206,50 +212,31 @@ def load_model_profile(reader: ProfileReader | None = None) -> ModelExecutionPro
 
 
 def _validate_no_symlink_components(path: Path) -> Path:
-    absolute = path.absolute()
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
-        current = current / part
-        try:
-            info = current.lstat()
-        except OSError as exc:
-            raise ModelProfileError("model path is missing or inaccessible") from exc
-        if stat.S_ISLNK(info.st_mode):
-            raise ModelProfileError("symlink model path components are prohibited")
-    return absolute
+    try:
+        return require_no_symlink(path)
+    except FileRejected as exc:
+        raise ModelProfileError(
+            exc.explain(
+                {Rejection.SYMLINK: "symlink model path components are prohibited"},
+                "model path is missing or inaccessible",
+            )
+        ) from exc
 
 
 def _read_regular(path: Path, maximum: int) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise ModelProfileError(f"cannot open model input: {path.name}") from exc
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ModelProfileError(f"model input is not regular: {path.name}")
-        if hasattr(os, "getuid") and info.st_uid != os.getuid():
-            raise ModelProfileError(f"model input owner is invalid: {path.name}")
-        data = bytearray()
-        while len(data) <= maximum:
-            chunk = os.read(fd, min(65_536, maximum + 1 - len(data)))
-            if not chunk:
-                break
-            data.extend(chunk)
-        after = os.fstat(fd)
-        if (
-            info.st_dev != after.st_dev
-            or info.st_ino != after.st_ino
-            or info.st_size != after.st_size
-            or info.st_mtime_ns != after.st_mtime_ns
-        ):
-            raise ModelProfileError(f"model input changed while reading: {path.name}")
-        if len(data) > maximum:
-            raise ModelProfileError(f"model input exceeds its byte bound: {path.name}")
-        return bytes(data)
-    finally:
-        os.close(fd)
+        return read_regular_file(path, maximum)
+    except FileRejected as exc:
+        message = exc.explain(
+            {
+                Rejection.NOT_REGULAR: "model input is not regular",
+                Rejection.WRONG_OWNER: "model input owner is invalid",
+                Rejection.CHANGED: "model input changed while reading",
+                Rejection.TOO_LARGE: "model input exceeds its byte bound",
+            },
+            "cannot open model input",
+        )
+        raise ModelProfileError(f"{message}: {path.name}") from exc
 
 
 @dataclass(frozen=True)
@@ -292,7 +279,7 @@ def resolve_model(model: Path, profile: ModelExecutionProfile) -> ResolvedModel:
         raise ModelProfileError("model directory is unavailable") from exc
     if not stat.S_ISDIR(info.st_mode):
         raise ModelProfileError("model input must be a directory")
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+    if not owned_by_current_user(info):
         raise ModelProfileError("model directory owner is invalid")
     config_path = directory / "config.json"
     model_path = directory / "model.safetensors"

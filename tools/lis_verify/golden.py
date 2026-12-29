@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import hashlib
 from importlib import resources
 import json
-import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
@@ -15,6 +14,13 @@ import sys
 from typing import Any, Callable, Sequence
 from urllib.parse import quote
 
+from .file_access import (
+    FileRejected,
+    Rejection,
+    owned_by_current_user,
+    read_regular_file,
+    require_no_symlink,
+)
 from .model_profile import load_model_profile, resolve_model
 from .product_contract import (
     MAX_STAGE_TIMEOUT_SECONDS,
@@ -329,17 +335,15 @@ def load_manifest(reader: ManifestReader | None = None) -> GoldenManifest:
 
 
 def _no_symlink_path(path: Path) -> Path:
-    absolute = path.absolute()
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
-        current = current / part
-        try:
-            info = current.lstat()
-        except OSError as exc:
-            raise GoldenManifestError("golden model path is unavailable") from exc
-        if stat.S_ISLNK(info.st_mode):
-            raise GoldenManifestError("golden model symlinks are prohibited")
-    return absolute
+    try:
+        return require_no_symlink(path)
+    except FileRejected as exc:
+        raise GoldenManifestError(
+            exc.explain(
+                {Rejection.SYMLINK: "golden model symlinks are prohibited"},
+                "golden model path is unavailable",
+            )
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -357,7 +361,7 @@ def verify_local_model(
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode):
         raise GoldenManifestError("golden model input must be a directory")
-    if hasattr(os, "getuid") and info.st_uid != os.getuid():
+    if not owned_by_current_user(info):
         raise GoldenManifestError("golden model directory owner is invalid")
 
     raw = manifest.materialize()
@@ -410,38 +414,23 @@ def verify_local_model(
 def _reader_for_path(path: Path) -> ManifestReader:
     def read(_: str) -> bytes:
         source = _no_symlink_path(path)
-        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-        flags |= getattr(os, "O_NOFOLLOW", 0)
         try:
-            fd = os.open(source, flags)
-        except OSError as exc:
-            raise GoldenManifestError("cannot open golden manifest") from exc
-        try:
-            before = os.fstat(fd)
-            if not stat.S_ISREG(before.st_mode):
-                raise GoldenManifestError("golden manifest is not a regular file")
-            data = bytearray()
-            while len(data) <= MAX_MANIFEST_BYTES:
-                chunk = os.read(
-                    fd, min(65_536, MAX_MANIFEST_BYTES + 1 - len(data))
+            # The manifest is public, so another user may own it.
+            return read_regular_file(source, MAX_MANIFEST_BYTES, any_owner=True)
+        except FileRejected as exc:
+            changed = "golden manifest changed or exceeds its byte bound"
+            raise GoldenManifestError(
+                exc.explain(
+                    {
+                        Rejection.NOT_REGULAR: (
+                            "golden manifest is not a regular file"
+                        ),
+                        Rejection.CHANGED: changed,
+                        Rejection.TOO_LARGE: changed,
+                    },
+                    "cannot open golden manifest",
                 )
-                if not chunk:
-                    break
-                data.extend(chunk)
-            after = os.fstat(fd)
-            if (
-                before.st_dev != after.st_dev
-                or before.st_ino != after.st_ino
-                or before.st_size != after.st_size
-                or before.st_mtime_ns != after.st_mtime_ns
-                or len(data) > MAX_MANIFEST_BYTES
-            ):
-                raise GoldenManifestError(
-                    "golden manifest changed or exceeds its byte bound"
-                )
-            return bytes(data)
-        finally:
-            os.close(fd)
+            ) from exc
 
     return read
 
