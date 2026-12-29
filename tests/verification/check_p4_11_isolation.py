@@ -9,13 +9,6 @@ import sys
 from pathlib import Path
 
 
-AFFECTED_OBJECTS = (
-    "srcs/cli/driver.o",
-    "srcs/core/checkpoint_digest.o",
-    "srcs/runtime/runtime.o",
-    "srcs/runtime/llama.o",
-)
-
 FORBIDDEN_PRODUCTION_TOKENS = (
     b"lis_cli_test_",
     b"lis_test_control_",
@@ -75,6 +68,21 @@ def assert_production_clean(path: Path) -> None:
             )
 
 
+def assert_sources_listed(source_root: Path, listed: list[Path]) -> None:
+    """The Makefile list must name exactly the sources with test hooks."""
+    hooked = {
+        path
+        for pattern in ("*.c", "*.h")
+        for path in source_root.rglob(pattern)
+        if b"LIS_TESTING" in path.read_bytes()
+    }
+    if not hooked:
+        fail(f"no source under {source_root} has a LIS_TESTING hook")
+    if hooked != set(listed):
+        names = ", ".join(sorted(str(path) for path in hooked ^ set(listed)))
+        fail(f"TESTING_SRCS and the sources with LIS_TESTING hooks differ: {names}")
+
+
 def assert_test_symbols(path: Path) -> None:
     symbols = nm_text(path)
 
@@ -119,14 +127,18 @@ def main() -> int:
     parser.add_argument("--test-runtime-bin", required=True, type=Path)
     parser.add_argument("--production-obj-dir", required=True, type=Path)
     parser.add_argument("--testing-obj-dir", required=True, type=Path)
+    parser.add_argument("--source-root", required=True, type=Path)
+    parser.add_argument("--testing-sources", required=True, nargs="+", type=Path)
     args = parser.parse_args()
+
+    assert_sources_listed(args.source_root, args.testing_sources)
 
     assert_production_clean(args.production_bin)
     assert_test_symbols(args.test_cli_bin)
     assert_test_symbols(args.test_runtime_bin)
     assert_cli_surface(args.production_bin)
 
-    for relative in AFFECTED_OBJECTS:
+    for relative in (path.with_suffix(".o") for path in args.testing_sources):
         production_object = args.production_obj_dir / relative
         testing_object = args.testing_obj_dir / relative
         production_blob = read_required(production_object)

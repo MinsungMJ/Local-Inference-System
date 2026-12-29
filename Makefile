@@ -129,6 +129,14 @@ TEST_THREADING_SRCS := \
 TEST_GOLDEN_SRCS := \
 	tests/golden/test_golden.c
 
+# Production sources with LIS_TESTING hooks. verify-test-isolation confirms that
+# this list names every such source.
+TESTING_SRCS := \
+	srcs/cli/driver.c \
+	srcs/core/checkpoint_digest.c \
+	srcs/runtime/runtime.c \
+	srcs/runtime/llama.c
+
 TEST_CONTROL_SRCS := \
 	tests/support/lis_test_controls.c
 
@@ -151,22 +159,14 @@ TEST_THREADING_OBJS := $(TEST_THREADING_SRCS:%.c=$(OBJ_DIR)/%.o)
 TEST_GOLDEN_OBJS := $(TEST_GOLDEN_SRCS:%.c=$(OBJ_DIR)/%.o)
 
 TEST_CONTROL_OBJS := $(TEST_CONTROL_SRCS:%.c=$(TESTING_OBJ_DIR)/%.o)
-TESTING_CORE_OBJS := \
-	$(filter-out $(OBJ_DIR)/srcs/core/checkpoint_digest.o,$(CORE_OBJS)) \
-	$(TESTING_OBJ_DIR)/srcs/core/checkpoint_digest.o
-TESTING_RUNTIME_LIB_OBJS := \
-	$(filter-out $(OBJ_DIR)/srcs/runtime/runtime.o \
-		$(OBJ_DIR)/srcs/runtime/llama.o,$(RUNTIME_OBJS)) \
-	$(TESTING_OBJ_DIR)/srcs/runtime/runtime.o \
-	$(TESTING_OBJ_DIR)/srcs/runtime/llama.o
+# Replace the production objects of TESTING_SRCS with their LIS_TESTING builds.
+testing_objs = $(foreach src,$(1),$(if $(filter $(src),$(TESTING_SRCS)),\
+	$(TESTING_OBJ_DIR),$(OBJ_DIR))/$(src:%.c=%.o))
+TESTING_CORE_OBJS := $(call testing_objs,$(CORE_SRCS))
+TESTING_RUNTIME_LIB_OBJS := $(call testing_objs,$(RUNTIME_SRCS))
 TESTING_CLI_DRIVER_OBJS := \
-	$(OBJ_DIR)/srcs/cli/cli.o \
-	$(TESTING_OBJ_DIR)/srcs/cli/driver.o
-TESTING_AFFECTED_OBJS := \
-	$(TESTING_OBJ_DIR)/srcs/cli/driver.o \
-	$(TESTING_OBJ_DIR)/srcs/core/checkpoint_digest.o \
-	$(TESTING_OBJ_DIR)/srcs/runtime/runtime.o \
-	$(TESTING_OBJ_DIR)/srcs/runtime/llama.o
+	$(call testing_objs,$(filter-out srcs/cli/main.c,$(APP_SRCS)))
+TESTING_AFFECTED_OBJS := $(TESTING_SRCS:%.c=$(TESTING_OBJ_DIR)/%.o)
 OBJS := $(APP_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(BACKEND_OBJS) \
 	$(RUNTIME_OBJS) $(TEST_OBJS) $(TEST_LOADER_OBJS) $(TEST_BACKEND_OBJS) \
 	$(TEST_CPU_AVX_OBJS) $(TEST_RUNTIME_OBJS) $(TOKENIZER_OBJS) \
@@ -343,7 +343,9 @@ verify-test-isolation: $(BIN) $(TEST_RUNTIME_BIN) $(TEST_CLI_BIN)
 		--test-cli-bin $(TEST_CLI_BIN) \
 		--test-runtime-bin $(TEST_RUNTIME_BIN) \
 		--production-obj-dir $(OBJ_DIR) \
-		--testing-obj-dir $(TESTING_OBJ_DIR)
+		--testing-obj-dir $(TESTING_OBJ_DIR) \
+		--source-root srcs \
+		--testing-sources $(TESTING_SRCS)
 
 # Recompute the reference logits and compare them with the committed header.
 verify-golden-source:
