@@ -279,6 +279,7 @@ lis_status lis_runtime_destroy(lis_runtime_context *runtime)
     status = lis_thread_pool_destroy(&runtime->pool);
     lis_kv_cache_destroy(&runtime->kv_cache);
     lis_static_batch_destroy(&runtime->batch);
+    free(runtime->layer1_keys);
     memset(runtime, 0, sizeof(*runtime));
     return status;
 }

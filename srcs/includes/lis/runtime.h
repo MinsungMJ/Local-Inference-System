@@ -64,6 +64,8 @@ typedef struct {
     size_t decode_step_count;
     lis_layer_trace_record *layer_trace_record;
     lis_intra_layer_trace_record *intra_layer_record;
+    /* Llama layer diagnostics only: FP32 keys of layer 1, KV head 0. */
+    float *layer1_keys;
 } lis_runtime_context;
 
 /*

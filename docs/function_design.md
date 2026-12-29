@@ -770,9 +770,11 @@ for reviewer convenience without changing the canonical JSON contract.
 - `lis_cli_parse_options` recognizes `--layer-trace-json PATH` into `lis_cli_options.layer_trace_json_path`.
 - `srcs/cli/driver.c` pre-validates the flag dependency (`--layer-trace-json` requires `--layer-checkpoints`), allocates `lis_layer_trace_record`, threads it through `lis_runtime_options` into `lis_runtime_context`, destroys it on all exit paths.
 - `srcs/runtime/llama.c` and `srcs/runtime/qwen3.c` checkpoint helpers compute once into a stack-local `lis_layer_trace_step`, emit stderr with their existing exact `printf` format strings, then optionally append the step into `runtime->layer_trace_record`.
+- `lis_llama_forward_token` contains the calculation only. For each layer it fills a stack-local `lis_llama_observer` with the step, phase, position, and layer, and with what to record: the fixed legacy diagnostics, the intra-layer stages, or the layer output. The `lis_llama_observe_*` helpers read the forward buffers at the same points as before and never write to them. When nothing is observed they return before any allocation or pass over the data.
+- The layer-1 FP32 key diagnostic compares K before and after KV-cache storage. `lis_llama_keep_layer1_keys` stores those keys in `lis_runtime_context.layer1_keys`, allocated on the first observed token and freed by `lis_runtime_destroy`, so two runtimes in one process do not share them.
 - `lis_layer_trace_artifact_write` emits JSON artifact with `kind:"layer_trace"`, same `manifest` shape as `decode_trace` including `precision_path`, and a top-level `layer_trace[]` array.
 - Floats serialize with `%.6g`; non-finite values serialize as `null` with companion `nan`/`inf` ints (0 or 1).
-- The scalar value-only `attn_scale` emit (llama layer 1) is excluded from the JSON array by construction; it is emitted directly by an inline `fprintf` and never routed through `lis_layer_trace_step`.
+- The scalar value-only `attn_scale` emit (llama layer 1) is excluded from the JSON array by construction; `lis_llama_report_layer1_scores` prints it with `fprintf` and it never passes through `lis_layer_trace_step`.
 - Overflow is bounded: geometric growth (×2) from `LIS_LAYER_TRACE_INITIAL_CAPACITY = 64` up to `LIS_LAYER_TRACE_HARD_MAX = 8192`. A sticky `append_failed` flag suppresses the artifact (no file created or overwritten) and propagates `LIS_STATUS_OVERFLOW`.
 
 **Key Symbols:**

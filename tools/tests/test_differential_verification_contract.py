@@ -11,14 +11,19 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+
+from tools.tests.real_execution_test_support import write_dense_llama
 
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_PATH = ROOT / "tools" / "test_fixtures" / "differential_verification_contract.json"
 MARKDOWN_PATH = ROOT / "docs" / "differential_verification.md"
 RUNTIME_DIR = ROOT / "srcs" / "runtime"
+BINARY = ROOT / "srcs" / "libs" / "lis"
 
 
 def load_fixture() -> dict:
@@ -540,15 +545,63 @@ class TestCheckpointCoverage(ContractTestCase):
             self.assertIn(name, llama["current_source_names"], name)
 
     def test_llama_current_source_names_are_grounded_in_runtime(self):
-        """Every explicit Llama current source name must be a literal in llama.c."""
+        """llama.c must hold every explicit name, or the suffix of a layer name.
+
+        It adds ``layer.<n>.`` to the suffix for the layers in
+        ``lis_llama_layer_has_legacy_diagnostics``.
+        """
         llama = self.data["current_checkpoint_coverage"]["llama3_decoder"]
         source = load_runtime_source("llama.c")
+        selector = re.search(
+            r"lis_llama_layer_has_legacy_diagnostics\(size_t layer\)\s*"
+            r"\{(.*?)\}",
+            source,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(selector)
+        self.assertEqual(
+            [int(layer) for layer in re.findall(r"== (\d+)U", selector.group(1))],
+            llama["current_layers"],
+        )
         for name in llama["current_source_names"]:
+            layer_name = re.fullmatch(r"layer\.(\d+)\.(\w+)", name)
+            literal = name
+            if layer_name is not None:
+                self.assertIn(int(layer_name.group(1)), llama["current_layers"])
+                literal = layer_name.group(2)
             self.assertIn(
-                f'"{name}"',
+                f'"{literal}"',
                 source,
-                f"{name} is listed as current but is not emitted as a literal in llama.c",
+                f"{name} is listed as current but llama.c does not hold it",
             )
+
+    @unittest.skipUnless(BINARY.is_file(), "built LIS binary required")
+    def test_llama_run_emits_exactly_the_current_source_names(self):
+        llama = self.data["current_checkpoint_coverage"]["llama3_decoder"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = write_dense_llama(root / "model", layers=10)
+            (root / "tokens").write_text("1 2 3\n")
+            result = subprocess.run(
+                [
+                    str(BINARY), "--model", str(model),
+                    "--config", str(model / "config.json"),
+                    "--tokens", str(root / "tokens"),
+                    "--context", "16", "--batch", "1", "--generate", "1",
+                    "--layer-checkpoints", "0",
+                ],
+                check=True, capture_output=True, text=True, timeout=60,
+            )
+        emitted = set(
+            re.findall(r"^lis: layer-checkpoint .*?\bname=(\S+)", result.stderr, re.M)
+        )
+        # Some names are reported once per attention head.
+        emitted = {re.sub(r"\.head\.\d+$", "", name) for name in emitted}
+        outputs = {name for name in emitted if re.fullmatch(r"layer\.\d+\.output", name)}
+        self.assertTrue(outputs)
+        listed = set(llama["current_source_names"])
+        listed |= set(llama["current_scalar_diagnostic_names"])
+        self.assertEqual(emitted - outputs, listed - outputs)
 
     def test_llama_dynamic_output_is_a_pattern_not_a_literal(self):
         llama = self.data["current_checkpoint_coverage"]["llama3_decoder"]

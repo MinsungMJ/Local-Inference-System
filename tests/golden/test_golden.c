@@ -10,6 +10,7 @@
 #include "lis/backend.h"
 #include "lis/cpu_features.h"
 #include "lis/cpu_ops.h"
+#include "lis/layer_trace.h"
 #include "lis/loader.h"
 #include "lis/runtime.h"
 #include "lis/status.h"
@@ -474,6 +475,103 @@ static void check_prompt_split(const golden_model *m, int tied)
     lis_loaded_model_destroy(&model);
 }
 
+/* The min..inf statistics of one reported tensor, or NULL. */
+static const lis_layer_trace_step *find_step(
+    const lis_layer_trace_record *record, const char *name)
+{
+    size_t index;
+
+    for (index = 0; index < record->step_count; ++index) {
+        if (strcmp(record->steps[index].name, name) == 0) {
+            return &record->steps[index];
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Two runtimes with layer diagnostics take turns. Each must keep its own FP32
+ * keys of layer 1. An F32 cache stores the same keys without loss, so the
+ * scores recomputed from both sources must be equal.
+ */
+static void check_separate_layer1_keys(void)
+{
+    const golden_model *m = &golden_models[0];
+    const lis_model_source source = lis_model_source_from_path(MODEL_DIR);
+    const size_t prompt_length = GOLDEN_PROMPT;
+    size_t prompts[2][GOLDEN_PROMPT];
+    lis_loaded_model model = { 0 };
+    lis_runtime_context runtimes[2];
+    lis_layer_trace_record records[2];
+    float logits[GOLDEN_VOCAB];
+    size_t index;
+    size_t run;
+
+    memset(runtimes, 0, sizeof(runtimes));
+    memset(records, 0, sizeof(records));
+    for (index = 0; index < GOLDEN_PROMPT; ++index) {
+        prompts[0][index] = m->tokens[index];
+        prompts[1][index] = m->tokens[GOLDEN_PROMPT - 1U - index];
+    }
+    if (strcmp(m->dtype, "F32") != 0 ||
+        !write_weights(MODEL_DIR "/model.safetensors", m, 0) ||
+        !write_config(MODEL_DIR "/config.json", m, 0, "1e-5") ||
+        lis_loader_load(&source, &model) != LIS_STATUS_OK) {
+        fail("layer-1 keys", "could not load the F32 model");
+        return;
+    }
+    for (run = 0; run < 2U; ++run) {
+        lis_runtime_options options = { 0 };
+
+        if (lis_layer_trace_record_init(
+                &records[run], LIS_LAYER_TRACE_INITIAL_CAPACITY) !=
+                LIS_STATUS_OK ||
+            lis_layer_trace_record_configure_llama_layout(
+                &records[run], 1, m->layers) != LIS_STATUS_OK ||
+            lis_runtime_options_init(&options, &model.metadata,
+                                     lis_backend_cpu_reference(), 1) !=
+                LIS_STATUS_OK) {
+            fail("layer-1 keys", "could not set up a run");
+            break;
+        }
+        options.layer_checkpoints_enabled = 1;
+        options.layer_checkpoints_target_step = 1;
+        options.layer_trace_record = &records[run];
+        if (lis_runtime_init(&runtimes[run], &options) != LIS_STATUS_OK ||
+            lis_runtime_llama_prefill(&runtimes[run], &model, prompts[run],
+                                      &prompt_length, 1, logits,
+                                      GOLDEN_VOCAB) != LIS_STATUS_OK) {
+            fail("layer-1 keys", "prefill failed");
+        }
+    }
+    for (run = 0; run < 2U; ++run) {
+        const lis_layer_trace_step *cached;
+        const lis_layer_trace_step *kept;
+
+        if (lis_runtime_llama_decode(&runtimes[run], &model,
+                                     m->tokens[GOLDEN_PROMPT], logits,
+                                     GOLDEN_VOCAB) != LIS_STATUS_OK) {
+            fail("layer-1 keys", "decode failed");
+        }
+        cached = find_step(&records[run], "layer.1.attn_scores_head0_recon");
+        kept = find_step(&records[run], "layer.1.attn_scores_head0_fp32k");
+        if (cached == NULL || kept == NULL ||
+            cached->shape[0] != GOLDEN_PROMPT + 1U ||
+            kept->shape[0] != cached->shape[0] || kept->min != cached->min ||
+            kept->max != cached->max || kept->mean != cached->mean ||
+            kept->l2 != cached->l2) {
+            fail("layer-1 keys", "a run used the keys of another run");
+        }
+    }
+    for (run = 0; run < 2U; ++run) {
+        if (lis_runtime_destroy(&runtimes[run]) != LIS_STATUS_OK) {
+            fail("layer-1 keys", "cleanup failed");
+        }
+        lis_layer_trace_record_destroy(&records[run]);
+    }
+    lis_loaded_model_destroy(&model);
+}
+
 static int avx2_available(void)
 {
     setenv("LIS_SIMD", "avx2", 1);
@@ -516,6 +614,7 @@ int main(void)
         check_prompt_split(&golden_models[index], 0);
         check_prompt_split(&golden_models[index], 1);
     }
+    check_separate_layer1_keys();
     remove(MODEL_DIR "/model.safetensors");
     remove(MODEL_DIR "/config.json");
     rmdir(MODEL_DIR);

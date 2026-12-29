@@ -14,11 +14,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Debug-only: fp32 K snapshot for layer-1 kv-head-0, used to
-   reconstruct attention scores without fp16 KV-cache loss. */
-static float *s_dbg_l1_k_fp32 = NULL;
-static size_t s_dbg_l1_k_fp32_cap = 0;
-
 typedef struct {
     float *hidden;
     float *norm;
@@ -411,6 +406,389 @@ static void lis_llama_observe_intra_layer(
     }
 }
 
+/*
+ * What to observe for one token at one layer. `legacy` and `intra` are never
+ * set together. Observing never changes a tensor, and with no flag set it costs
+ * only the flag tests.
+ */
+typedef struct {
+    lis_runtime_context *runtime;
+    const char *phase;
+    size_t step;
+    size_t position;
+    size_t layer;
+    int legacy; /* fixed diagnostics of layers 0, 1, 7 and 8 */
+    int intra;  /* the layer selected by --intra-layer-checkpoints */
+    int output; /* a layer whose output is reported in both modes */
+} lis_llama_observer;
+
+static int lis_llama_layer_has_legacy_diagnostics(size_t layer)
+{
+    return layer == 0U || layer == 1U || layer == 7U || layer == 8U;
+}
+
+static void lis_llama_layer_name(const lis_llama_observer *observer,
+                                 const char *suffix,
+                                 char name[LIS_LAYER_TRACE_NAME_MAX])
+{
+    snprintf(name, LIS_LAYER_TRACE_NAME_MAX, "layer.%zu.%s", observer->layer,
+             suffix);
+}
+
+static void lis_llama_report_vector(const lis_llama_observer *observer,
+                                    const char *suffix, const float *data,
+                                    size_t count)
+{
+    const size_t dims[1] = { count };
+    char name[LIS_LAYER_TRACE_NAME_MAX];
+
+    lis_llama_layer_name(observer, suffix, name);
+    lis_checkpoint_diagnostic(observer->step, observer->phase, name, dims, 1,
+                              data, count, observer->runtime);
+}
+
+static void lis_llama_report_heads(const lis_llama_observer *observer,
+                                   const char *suffix, const float *data,
+                                   size_t head_count)
+{
+    char name[LIS_LAYER_TRACE_NAME_MAX];
+
+    lis_llama_layer_name(observer, suffix, name);
+    lis_checkpoint_per_head_diagnostic(
+        observer->step, observer->phase, name, data, head_count,
+        observer->runtime->metadata.config.head_dim, observer->runtime);
+}
+
+/* One row per query head, one column per position held by the KV cache. */
+static void lis_llama_report_attention_rows(const lis_llama_observer *observer,
+                                            const char *suffix,
+                                            const float *data)
+{
+    const lis_model_config *cfg = &observer->runtime->metadata.config;
+    char name[LIS_LAYER_TRACE_NAME_MAX];
+
+    lis_llama_layer_name(observer, suffix, name);
+    lis_checkpoint_strided_diagnostic(
+        observer->step, observer->phase, name, data, cfg->attention_head_count,
+        cfg->context.configured_max_tokens, observer->position + 1U,
+        observer->runtime);
+}
+
+static void lis_llama_capture_vector(const lis_llama_observer *observer,
+                                     lis_intra_layer_stage stage,
+                                     const float *data, size_t count)
+{
+    const lis_intra_layer_fp32_view view = {
+        .data = data,
+        .rank = 1U,
+        .shape = { count },
+        .element_strides = { 1U },
+        .logical_element_count = count,
+        .physical_element_count = count
+    };
+
+    lis_llama_observe_intra_layer(observer->runtime, stage, observer->step,
+                                  observer->layer, observer->position, &view);
+}
+
+static void lis_llama_capture_rows(const lis_llama_observer *observer,
+                                   lis_intra_layer_stage stage,
+                                   const float *data, size_t rows, size_t cols,
+                                   size_t stride)
+{
+    const lis_intra_layer_fp32_view view = {
+        .data = data,
+        .rank = 2U,
+        .shape = { rows, cols },
+        .element_strides = { stride, 1U },
+        .logical_element_count = rows * cols,
+        .physical_element_count = rows * stride
+    };
+
+    lis_llama_observe_intra_layer(observer->runtime, stage, observer->step,
+                                  observer->layer, observer->position, &view);
+}
+
+/* Observe a vector that both the legacy and the intra-layer mode report. */
+static void lis_llama_observe_vector(const lis_llama_observer *observer,
+                                     lis_intra_layer_stage stage,
+                                     const char *suffix, const float *data,
+                                     size_t count)
+{
+    if (observer->intra) {
+        lis_llama_capture_vector(observer, stage, data, count);
+    } else if (observer->legacy) {
+        lis_llama_report_vector(observer, suffix, data, count);
+    }
+}
+
+/* The same for a projection split into heads. */
+static void lis_llama_observe_heads(const lis_llama_observer *observer,
+                                    lis_intra_layer_stage stage,
+                                    const char *suffix, const float *data,
+                                    size_t head_count)
+{
+    const size_t head_dim = observer->runtime->metadata.config.head_dim;
+
+    if (observer->intra) {
+        lis_llama_capture_rows(observer, stage, data, head_count, head_dim,
+                               head_dim);
+    } else if (observer->legacy) {
+        lis_llama_report_vector(observer, suffix, data, head_count * head_dim);
+    }
+}
+
+static void lis_llama_observe_layer_input(const lis_llama_observer *observer,
+                                          const float *hidden)
+{
+    const size_t count = observer->runtime->metadata.config.hidden_size;
+
+    if (observer->intra) {
+        lis_llama_capture_vector(observer, LIS_INTRA_LAYER_STAGE_LAYER_INPUT,
+                                 hidden, count);
+    } else if (observer->legacy && observer->layer != 7U) {
+        lis_llama_report_vector(observer, "input", hidden, count);
+    }
+}
+
+static void lis_llama_observe_kv_weight(const lis_llama_observer *observer,
+                                        const char *suffix,
+                                        const lis_loaded_tensor *weight,
+                                        size_t element_count)
+{
+    char name[LIS_LAYER_TRACE_NAME_MAX];
+
+    if (!observer->legacy || observer->layer != 7U) {
+        return;
+    }
+    lis_llama_layer_name(observer, suffix, name);
+    lis_checkpoint_weight_diagnostic(observer->step, observer->phase, name,
+                                     weight, element_count, observer->runtime);
+}
+
+static void lis_llama_observe_projections(const lis_llama_observer *observer,
+                                          const lis_llama_scratch *scratch)
+{
+    const lis_model_config *cfg = &observer->runtime->metadata.config;
+
+    lis_llama_observe_heads(observer,
+                            LIS_INTRA_LAYER_STAGE_QUERY_PROJECTION_OUTPUT,
+                            "q_proj_out", scratch->q,
+                            cfg->attention_head_count);
+    lis_llama_observe_heads(observer,
+                            LIS_INTRA_LAYER_STAGE_KEY_PROJECTION_OUTPUT,
+                            "k_proj_out", scratch->k, cfg->kv_head_count);
+    lis_llama_observe_heads(observer,
+                            LIS_INTRA_LAYER_STAGE_VALUE_PROJECTION_OUTPUT,
+                            "v_proj_out", scratch->v, cfg->kv_head_count);
+    if (observer->legacy && observer->layer == 7U) {
+        lis_llama_report_heads(observer, "k_proj_out", scratch->k,
+                               cfg->kv_head_count);
+        lis_llama_report_heads(observer, "v_proj_out", scratch->v,
+                               cfg->kv_head_count);
+    }
+}
+
+static void lis_llama_observe_rope(const lis_llama_observer *observer,
+                                   const lis_llama_scratch *scratch)
+{
+    const lis_model_config *cfg = &observer->runtime->metadata.config;
+
+    lis_llama_observe_heads(observer, LIS_INTRA_LAYER_STAGE_ROPE_QUERY_OUTPUT,
+                            "q_after_rope", scratch->q,
+                            cfg->attention_head_count);
+    lis_llama_observe_heads(observer, LIS_INTRA_LAYER_STAGE_ROPE_KEY_OUTPUT,
+                            "k_after_rope", scratch->k, cfg->kv_head_count);
+    if (observer->legacy && observer->layer <= 1U) {
+        lis_llama_report_heads(observer, "q_heads", scratch->q,
+                               cfg->attention_head_count);
+        lis_llama_report_heads(observer, "k_heads", scratch->k,
+                               cfg->kv_head_count);
+    }
+    if (observer->legacy && observer->layer == 1U) {
+        const float scale = 1.0f / sqrtf((float)cfg->head_dim);
+
+        fprintf(stderr,
+                "lis: layer-checkpoint step=%zu phase=%s "
+                "name=layer.1.attn_scale value=%.6g\n",
+                observer->step, observer->phase, (double)scale);
+    }
+}
+
+/*
+ * Keep the FP32 keys of layer 1, KV head 0, before the KV cache stores them in
+ * the weight dtype. The report at the target step reads every position up to
+ * that step, so each one must be kept, not only the reported one. Without
+ * memory for them, `layer.1.attn_scores_head0_fp32k` is left out.
+ */
+static void lis_llama_keep_layer1_keys(lis_runtime_context *runtime,
+                                       size_t position, const float *keys)
+{
+    const lis_model_config *cfg = &runtime->metadata.config;
+
+    if (runtime->layer1_keys == NULL && position == 0U) {
+        runtime->layer1_keys =
+            calloc(cfg->context.configured_max_tokens,
+                   cfg->head_dim * sizeof(*runtime->layer1_keys));
+    }
+    if (runtime->layer1_keys != NULL) {
+        memcpy(runtime->layer1_keys + position * cfg->head_dim, keys,
+               cfg->head_dim * sizeof(*keys));
+    }
+}
+
+/* Copy the cached keys that query head `query_head` uses, for all positions. */
+static lis_status lis_llama_read_cached_keys(const lis_llama_observer *observer,
+                                             size_t query_head, float *out)
+{
+    const lis_model_config *cfg = &observer->runtime->metadata.config;
+    const lis_kv_cache *cache = &observer->runtime->kv_cache;
+    const size_t kv_head =
+        query_head * cfg->kv_head_count / cfg->attention_head_count;
+    size_t position;
+    size_t dim;
+
+    for (position = 0; position <= observer->position; ++position) {
+        for (dim = 0; dim < cfg->head_dim; ++dim) {
+            void *key = NULL;
+            const lis_status status = lis_kv_cache_key_ptr(
+                cache, observer->layer, 0, position, kv_head, dim, &key);
+
+            if (status != LIS_STATUS_OK) {
+                return status;
+            }
+            out[position * cfg->head_dim + dim] =
+                lis_scalar_read(cache->layout.dtype, key, 0);
+        }
+    }
+    return LIS_STATUS_OK;
+}
+
+/* Recompute the scores of query head 0 from its keys, one per position. */
+static void lis_llama_report_head0_scores(const lis_llama_observer *observer,
+                                          const char *suffix,
+                                          const float *query,
+                                          const float *keys, size_t positions)
+{
+    const size_t head_dim = observer->runtime->metadata.config.head_dim;
+    const float scale = 1.0f / sqrtf((float)head_dim);
+    float *scores = malloc(positions * sizeof(*scores));
+    size_t position;
+    size_t dim;
+
+    if (scores == NULL) {
+        return;
+    }
+    for (position = 0; position < positions; ++position) {
+        float dot = 0.0f;
+
+        for (dim = 0; dim < head_dim; ++dim) {
+            dot += query[dim] * keys[position * head_dim + dim];
+        }
+        scores[position] = dot * scale;
+    }
+    lis_llama_report_vector(observer, suffix, scores, positions);
+    free(scores);
+}
+
+/* Layer 1 also shows how KV-cache storage changes the attention scores. */
+static void lis_llama_report_layer1_scores(const lis_llama_observer *observer,
+                                           const lis_llama_scratch *scratch)
+{
+    const lis_model_config *cfg = &observer->runtime->metadata.config;
+    const size_t positions = observer->position + 1U;
+    const size_t keys_per_head = positions * cfg->head_dim;
+    const size_t key_count = cfg->attention_head_count * keys_per_head;
+    float *keys = malloc(key_count * sizeof(*keys));
+    int keys_ok = keys != NULL;
+    size_t head;
+
+    for (head = 0; keys_ok && head < cfg->attention_head_count; ++head) {
+        keys_ok = lis_llama_read_cached_keys(
+                      observer, head, keys + head * keys_per_head) ==
+                  LIS_STATUS_OK;
+    }
+    if (keys_ok) {
+        lis_llama_report_vector(observer, "k_repeated", keys, key_count);
+    }
+    lis_llama_report_attention_rows(observer, "attn_scores", scratch->scores);
+    lis_llama_report_vector(observer, "attn_scores_head0", scratch->scores,
+                            positions);
+    if (keys_ok) {
+        lis_llama_report_head0_scores(observer, "attn_scores_head0_recon",
+                                      scratch->q, keys, positions);
+    }
+    free(keys);
+    if (observer->runtime->layer1_keys != NULL) {
+        lis_llama_report_head0_scores(observer, "attn_scores_head0_fp32k",
+                                      scratch->q,
+                                      observer->runtime->layer1_keys,
+                                      positions);
+    }
+    lis_llama_report_head0_scores(observer, "attn_scores_head0_pos_last_fp32",
+                                  scratch->q, scratch->k, 1U);
+    lis_llama_report_vector(observer, "attn_scores_head0_pos_last_reported",
+                            scratch->scores + observer->position, 1U);
+}
+
+static void lis_llama_observe_attention(const lis_llama_observer *observer,
+                                        const lis_llama_scratch *scratch)
+{
+    const lis_model_config *cfg = &observer->runtime->metadata.config;
+    const size_t heads = cfg->attention_head_count;
+    const size_t stride = cfg->context.configured_max_tokens;
+
+    if (observer->intra) {
+        const size_t positions = observer->position + 1U;
+
+        if (heads > SIZE_MAX / stride) {
+            lis_intra_layer_record_invalidate(
+                observer->runtime->intra_layer_record);
+            return;
+        }
+        lis_llama_capture_rows(observer, LIS_INTRA_LAYER_STAGE_ATTENTION_SCORES,
+                               scratch->scores, heads, positions, stride);
+        lis_llama_capture_rows(observer,
+                               LIS_INTRA_LAYER_STAGE_ATTENTION_PROBABILITIES,
+                               scratch->attn_probs, heads, positions, stride);
+        lis_llama_capture_rows(observer,
+                               LIS_INTRA_LAYER_STAGE_ATTENTION_CONTEXT,
+                               scratch->attn, heads, cfg->head_dim,
+                               cfg->head_dim);
+    } else if (observer->legacy && observer->layer != 0U) {
+        if (observer->layer == 1U) {
+            lis_llama_report_layer1_scores(observer, scratch);
+        } else {
+            lis_llama_report_attention_rows(observer, "attn_scores",
+                                            scratch->scores);
+        }
+        lis_llama_report_attention_rows(observer, "attn_probs",
+                                        scratch->attn_probs);
+        lis_llama_report_vector(observer, "attn_context", scratch->attn,
+                                heads * cfg->head_dim);
+    }
+}
+
+static void lis_llama_observe_layer_output(const lis_llama_observer *observer,
+                                           const float *hidden)
+{
+    const lis_model_config *cfg = &observer->runtime->metadata.config;
+    const size_t dims[1] = { cfg->hidden_size };
+    char name[LIS_LAYER_TRACE_NAME_MAX];
+
+    if (observer->legacy) {
+        lis_llama_report_vector(observer, "post_mlp_residual", hidden,
+                                cfg->hidden_size);
+    }
+    if (!observer->output) {
+        return;
+    }
+    lis_llama_layer_name(observer, "output", name);
+    lis_checkpoint_layer_output_diagnostic(
+        observer->step, observer->phase, name, dims, 1, hidden,
+        cfg->hidden_size, observer->runtime, observer->layer);
+}
+
 static uint16_t lis_f32_to_f16(float value)
 {
     uint32_t bits = 0;
@@ -769,8 +1147,7 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
 
         lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
                                   "embedding", h_dims, 1, scratch->hidden,
-                                  cfg->hidden_size,
-            runtime);
+                                  cfg->hidden_size, runtime);
     }
 
     for (layer = 0; layer < cfg->layer_count; ++layer) {
@@ -795,96 +1172,29 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
             cfg->intermediate_size
         };
         const size_t norm_dims[1] = { cfg->hidden_size };
+        const lis_llama_observer observer = {
+            .runtime = runtime,
+            .phase = checkpoint_phase,
+            .step = checkpoint_step,
+            .position = position,
+            .layer = layer,
+            .legacy = emit_legacy_checkpoints &&
+                      lis_llama_layer_has_legacy_diagnostics(layer),
+            .intra = capture_intra_layer && layer == intra_record->target_layer,
+            .output = emit_checkpoints && lis_layer_trace_layout_selects_layer(
+                                              layer, cfg->layer_count)
+        };
 
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view view = {
-                .data = scratch->hidden,
-                .rank = 1U,
-                .shape = { cfg->hidden_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->hidden_size,
-                .physical_element_count = cfg->hidden_size
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_LAYER_INPUT,
-                checkpoint_step, layer, position, &view);
-        }
-        if (emit_legacy_checkpoints && layer == 0U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.input", h_dims, 1,
-                                      scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.input", h_dims, 1,
-                                      scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.input", h_dims, 1,
-                                      scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
+        lis_llama_observe_layer_input(&observer, scratch->hidden);
         status = lis_layer_tensor(model, layer, "attention_norm.weight",
                                   norm_dims, 1, &tensor);
         if (status != LIS_STATUS_OK) return status;
         lis_rms_norm_eps(scratch->hidden, tensor, cfg->hidden_size,
                          cfg->rms_norm_eps, scratch->norm, runtime->pool);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view view = {
-                .data = scratch->norm,
-                .rank = 1U,
-                .shape = { cfg->hidden_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->hidden_size,
-                .physical_element_count = cfg->hidden_size
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_ATTENTION_NORM_OUTPUT,
-                checkpoint_step, layer, position, &view);
-        }
-        if (emit_legacy_checkpoints && layer == 0U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.input_layernorm_out", h_dims,
-                                      1, scratch->norm, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.input_layernorm_out", h_dims,
-                                      1, scratch->norm, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.input_layernorm_out", h_dims,
-                                      1, scratch->norm, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 7U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.input_layernorm_out", h_dims,
-                                      1, scratch->norm, cfg->hidden_size,
-            runtime);
-        }
+        lis_llama_observe_vector(&observer,
+                                 LIS_INTRA_LAYER_STAGE_ATTENTION_NORM_OUTPUT,
+                                 "input_layernorm_out", scratch->norm,
+                                 cfg->hidden_size);
 
         status = lis_layer_tensor(model, layer, "q_proj.weight", q_dims, 2,
                                   &tensor);
@@ -894,287 +1204,27 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
         status = lis_layer_tensor(model, layer, "k_proj.weight", kv_dims, 2,
                                   &tensor);
         if (status != LIS_STATUS_OK) return status;
-        if (emit_legacy_checkpoints && layer == 7U) {
-            lis_checkpoint_weight_diagnostic(checkpoint_step, checkpoint_phase,
-                                             "layer.7.k_proj_weight", tensor,
-                                             kv_dims[0] * kv_dims[1],
-            runtime);
-        }
+        lis_llama_observe_kv_weight(&observer, "k_proj_weight", tensor,
+                                    kv_dims[0] * kv_dims[1]);
         lis_matvec(tensor, scratch->norm, kv_dims[0], kv_dims[1], scratch->k,
                    runtime->pool);
         status = lis_layer_tensor(model, layer, "v_proj.weight", kv_dims, 2,
                                   &tensor);
         if (status != LIS_STATUS_OK) return status;
-        if (emit_legacy_checkpoints && layer == 7U) {
-            lis_checkpoint_weight_diagnostic(checkpoint_step, checkpoint_phase,
-                                             "layer.7.v_proj_weight", tensor,
-                                             kv_dims[0] * kv_dims[1],
-            runtime);
-        }
+        lis_llama_observe_kv_weight(&observer, "v_proj_weight", tensor,
+                                    kv_dims[0] * kv_dims[1]);
         lis_matvec(tensor, scratch->norm, kv_dims[0], kv_dims[1], scratch->v,
                    runtime->pool);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view q_view = {
-                .data = scratch->q,
-                .rank = 2U,
-                .shape = { cfg->attention_head_count, cfg->head_dim },
-                .element_strides = { cfg->head_dim, 1U },
-                .logical_element_count = q_dims[0],
-                .physical_element_count = q_dims[0]
-            };
-            const lis_intra_layer_fp32_view k_view = {
-                .data = scratch->k,
-                .rank = 2U,
-                .shape = { cfg->kv_head_count, cfg->head_dim },
-                .element_strides = { cfg->head_dim, 1U },
-                .logical_element_count = kv_dims[0],
-                .physical_element_count = kv_dims[0]
-            };
-            const lis_intra_layer_fp32_view v_view = {
-                .data = scratch->v,
-                .rank = 2U,
-                .shape = { cfg->kv_head_count, cfg->head_dim },
-                .element_strides = { cfg->head_dim, 1U },
-                .logical_element_count = kv_dims[0],
-                .physical_element_count = kv_dims[0]
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_QUERY_PROJECTION_OUTPUT,
-                checkpoint_step, layer, position, &q_view);
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_KEY_PROJECTION_OUTPUT,
-                checkpoint_step, layer, position, &k_view);
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_VALUE_PROJECTION_OUTPUT,
-                checkpoint_step, layer, position, &v_view);
-        }
-        if (emit_legacy_checkpoints && layer == 0U) {
-            const size_t q_proj_dims[1] = { q_dims[0] };
-            const size_t kv_proj_dims[1] = { kv_dims[0] };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.q_proj_out", q_proj_dims, 1,
-                                      scratch->q, q_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.k_proj_out", kv_proj_dims, 1,
-                                      scratch->k, kv_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.v_proj_out", kv_proj_dims, 1,
-                                      scratch->v, kv_dims[0],
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t q_proj_dims[1] = { q_dims[0] };
-            const size_t kv_proj_dims[1] = { kv_dims[0] };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.q_proj_out", q_proj_dims, 1,
-                                      scratch->q, q_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.k_proj_out", kv_proj_dims, 1,
-                                      scratch->k, kv_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.v_proj_out", kv_proj_dims, 1,
-                                      scratch->v, kv_dims[0],
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 7U) {
-            const size_t q_proj_dims[1] = { q_dims[0] };
-            const size_t kv_proj_dims[1] = { kv_dims[0] };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.q_proj_out", q_proj_dims, 1,
-                                      scratch->q, q_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.k_proj_out", kv_proj_dims, 1,
-                                      scratch->k, kv_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.v_proj_out", kv_proj_dims, 1,
-                                      scratch->v, kv_dims[0],
-            runtime);
-            lis_checkpoint_per_head_diagnostic(checkpoint_step,
-                                               checkpoint_phase,
-                                               "layer.7.k_proj_out",
-                                               scratch->k,
-                                               cfg->kv_head_count,
-                                               cfg->head_dim,
-            runtime);
-            lis_checkpoint_per_head_diagnostic(checkpoint_step,
-                                               checkpoint_phase,
-                                               "layer.7.v_proj_out",
-                                               scratch->v,
-                                               cfg->kv_head_count,
-                                               cfg->head_dim,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t q_proj_dims[1] = { q_dims[0] };
-            const size_t kv_proj_dims[1] = { kv_dims[0] };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.q_proj_out", q_proj_dims, 1,
-                                      scratch->q, q_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.k_proj_out", kv_proj_dims, 1,
-                                      scratch->k, kv_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.v_proj_out", kv_proj_dims, 1,
-                                      scratch->v, kv_dims[0],
-            runtime);
-        }
+        lis_llama_observe_projections(&observer, scratch);
 
         lis_apply_rope(scratch->q, cfg->attention_head_count, cfg->head_dim,
                        position, cfg->rope_theta, runtime->pool);
         lis_apply_rope(scratch->k, cfg->kv_head_count, cfg->head_dim,
                        position, cfg->rope_theta, runtime->pool);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view q_view = {
-                .data = scratch->q,
-                .rank = 2U,
-                .shape = { cfg->attention_head_count, cfg->head_dim },
-                .element_strides = { cfg->head_dim, 1U },
-                .logical_element_count = q_dims[0],
-                .physical_element_count = q_dims[0]
-            };
-            const lis_intra_layer_fp32_view k_view = {
-                .data = scratch->k,
-                .rank = 2U,
-                .shape = { cfg->kv_head_count, cfg->head_dim },
-                .element_strides = { cfg->head_dim, 1U },
-                .logical_element_count = kv_dims[0],
-                .physical_element_count = kv_dims[0]
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_ROPE_QUERY_OUTPUT,
-                checkpoint_step, layer, position, &q_view);
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_ROPE_KEY_OUTPUT,
-                checkpoint_step, layer, position, &k_view);
-        }
-        if (emit_legacy_checkpoints && layer == 0U) {
-            const size_t q_proj_dims[1] = { q_dims[0] };
-            const size_t kv_proj_dims[1] = { kv_dims[0] };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.q_after_rope", q_proj_dims, 1,
-                                      scratch->q, q_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.k_after_rope", kv_proj_dims, 1,
-                                      scratch->k, kv_dims[0],
-            runtime);
-            lis_checkpoint_per_head_diagnostic(checkpoint_step,
-                                               checkpoint_phase,
-                                               "layer.0.q_heads",
-                                               scratch->q,
-                                               cfg->attention_head_count,
-                                               cfg->head_dim,
-            runtime);
-            lis_checkpoint_per_head_diagnostic(checkpoint_step,
-                                               checkpoint_phase,
-                                               "layer.0.k_heads",
-                                               scratch->k,
-                                               cfg->kv_head_count,
-                                               cfg->head_dim,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t q_proj_dims[1] = { q_dims[0] };
-            const size_t kv_proj_dims[1] = { kv_dims[0] };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.q_after_rope", q_proj_dims, 1,
-                                      scratch->q, q_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.k_after_rope", kv_proj_dims, 1,
-                                      scratch->k, kv_dims[0],
-            runtime);
-            lis_checkpoint_per_head_diagnostic(checkpoint_step,
-                                               checkpoint_phase,
-                                               "layer.1.q_heads",
-                                               scratch->q,
-                                               cfg->attention_head_count,
-                                               cfg->head_dim,
-            runtime);
-            lis_checkpoint_per_head_diagnostic(checkpoint_step,
-                                               checkpoint_phase,
-                                               "layer.1.k_heads",
-                                               scratch->k,
-                                               cfg->kv_head_count,
-                                               cfg->head_dim,
-            runtime);
-            {
-                const float scale = 1.0f / sqrtf((float)cfg->head_dim);
-
-                fprintf(stderr,
-                        "lis: layer-checkpoint step=%zu phase=%s "
-                        "name=layer.1.attn_scale value=%.6g\n",
-                        checkpoint_step, checkpoint_phase, (double)scale);
-            }
-        }
-        if (emit_legacy_checkpoints && layer == 7U) {
-            const size_t q_proj_dims[1] = { q_dims[0] };
-            const size_t kv_proj_dims[1] = { kv_dims[0] };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.q_after_rope", q_proj_dims, 1,
-                                      scratch->q, q_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.k_after_rope", kv_proj_dims, 1,
-                                      scratch->k, kv_dims[0],
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t q_proj_dims[1] = { q_dims[0] };
-            const size_t kv_proj_dims[1] = { kv_dims[0] };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.q_after_rope", q_proj_dims, 1,
-                                      scratch->q, q_dims[0],
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.k_after_rope", kv_proj_dims, 1,
-                                      scratch->k, kv_dims[0],
-            runtime);
-        }
-        /* Debug-only: snapshot layer-1 kv-head-0 K in fp32 before
-           the fp16 KV-cache round-trip, so the diagnostic block can
-           reconstruct scores without cache precision loss. The block reads
-           every position up to the observed step, so capture each position,
-           not only the one that emits checkpoints. */
+        lis_llama_observe_rope(&observer, scratch);
         if (runtime->layer_checkpoints_enabled && intra_record == NULL &&
             layer == 1U) {
-            const size_t needed =
-                (position + 1U) * cfg->head_dim;
-
-            if (s_dbg_l1_k_fp32 == NULL ||
-                s_dbg_l1_k_fp32_cap < needed) {
-                float *tmp = (float *)realloc(
-                    s_dbg_l1_k_fp32, needed * sizeof(float));
-
-                if (tmp != NULL) {
-                    s_dbg_l1_k_fp32 = tmp;
-                    s_dbg_l1_k_fp32_cap = needed;
-                }
-            }
-            if (s_dbg_l1_k_fp32 != NULL &&
-                s_dbg_l1_k_fp32_cap >= needed) {
-                memcpy(s_dbg_l1_k_fp32 + position * cfg->head_dim,
-                       scratch->k,
-                       cfg->head_dim * sizeof(float));
-            }
+            lis_llama_keep_layer1_keys(runtime, position, scratch->k);
         }
         status = lis_store_kv(runtime, layer, position, scratch->k,
                               scratch->v);
@@ -1184,413 +1234,31 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
                                cfg->context.configured_max_tokens,
                                scratch->attn, runtime->pool);
         if (status != LIS_STATUS_OK) return status;
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const size_t used_positions = position + 1U;
-
-            if (cfg->attention_head_count > SIZE_MAX / used_positions ||
-                cfg->attention_head_count >
-                    SIZE_MAX / cfg->context.configured_max_tokens) {
-                lis_intra_layer_record_invalidate(intra_record);
-            } else {
-                const size_t logical_attention_count =
-                    cfg->attention_head_count * used_positions;
-                const size_t physical_attention_count =
-                    cfg->attention_head_count *
-                    cfg->context.configured_max_tokens;
-                const lis_intra_layer_fp32_view scores_view = {
-                    .data = scratch->scores,
-                    .rank = 2U,
-                    .shape = { cfg->attention_head_count, used_positions },
-                    .element_strides = {
-                        cfg->context.configured_max_tokens, 1U
-                    },
-                    .logical_element_count = logical_attention_count,
-                    .physical_element_count = physical_attention_count
-                };
-                const lis_intra_layer_fp32_view probabilities_view = {
-                    .data = scratch->attn_probs,
-                    .rank = 2U,
-                    .shape = { cfg->attention_head_count, used_positions },
-                    .element_strides = {
-                        cfg->context.configured_max_tokens, 1U
-                    },
-                    .logical_element_count = logical_attention_count,
-                    .physical_element_count = physical_attention_count
-                };
-                const lis_intra_layer_fp32_view context_view = {
-                    .data = scratch->attn,
-                    .rank = 2U,
-                    .shape = {
-                        cfg->attention_head_count, cfg->head_dim
-                    },
-                    .element_strides = { cfg->head_dim, 1U },
-                    .logical_element_count = q_dims[0],
-                    .physical_element_count = q_dims[0]
-                };
-
-                lis_llama_observe_intra_layer(
-                    runtime, LIS_INTRA_LAYER_STAGE_ATTENTION_SCORES,
-                    checkpoint_step, layer, position, &scores_view);
-                lis_llama_observe_intra_layer(
-                    runtime, LIS_INTRA_LAYER_STAGE_ATTENTION_PROBABILITIES,
-                    checkpoint_step, layer, position, &probabilities_view);
-                lis_llama_observe_intra_layer(
-                    runtime, LIS_INTRA_LAYER_STAGE_ATTENTION_CONTEXT,
-                    checkpoint_step, layer, position, &context_view);
-            }
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t used_positions = position + 1U;
-            const size_t h_dims[1] = {
-                cfg->attention_head_count * cfg->head_dim
-            };
-            const size_t expanded_k_size =
-                cfg->attention_head_count * cfg->head_dim *
-                used_positions;
-            float *expanded_k = NULL;
-
-            expanded_k = (float *)malloc(expanded_k_size * sizeof(float));
-            if (expanded_k != NULL) {
-                size_t qh;
-                size_t p;
-                size_t d;
-                int read_ok = 1;
-
-                for (qh = 0; qh < cfg->attention_head_count && read_ok;
-                     ++qh) {
-                    const size_t kvh = qh * cfg->kv_head_count /
-                                       cfg->attention_head_count;
-
-                    for (p = 0; p <= position && read_ok; ++p) {
-                        for (d = 0; d < cfg->head_dim; ++d) {
-                            void *key_ptr = NULL;
-                            lis_status ks =
-                                lis_kv_cache_key_ptr(
-                                    &runtime->kv_cache, layer, 0, p,
-                                    kvh, d, &key_ptr);
-
-                            if (ks != LIS_STATUS_OK) {
-                                read_ok = 0;
-                                break;
-                            }
-                            expanded_k[(qh * used_positions + p) *
-                                       cfg->head_dim + d] =
-                                lis_scalar_read(
-                                    runtime->kv_cache.layout.dtype,
-                                    key_ptr, 0);
-                        }
-                    }
-                }
-                if (read_ok) {
-                    const size_t kr_dims[1] = { expanded_k_size };
-
-                    lis_checkpoint_diagnostic(checkpoint_step,
-                                              checkpoint_phase,
-                                              "layer.1.k_repeated",
-                                              kr_dims, 1, expanded_k,
-                                              expanded_k_size,
-            runtime);
-                }
-                free(expanded_k);
-            }
-            lis_checkpoint_strided_diagnostic(
-                checkpoint_step, checkpoint_phase, "layer.1.attn_scores",
-                scratch->scores, cfg->attention_head_count,
-                cfg->context.configured_max_tokens, used_positions,
-            runtime);
-            {
-                const size_t head0_dims[1] = { used_positions };
-
-                lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                          "layer.1.attn_scores_head0",
-                                          head0_dims, 1, scratch->scores,
-                                          used_positions,
-            runtime);
-            }
-            {
-                /* Reconstruct head-0 scores offline from Q and KV cache */
-                const float scale = 1.0f / sqrtf((float)cfg->head_dim);
-                float *recon = (float *)malloc(
-                    used_positions * sizeof(float));
-
-                if (recon != NULL) {
-                    size_t p;
-                    int read_ok = 1;
-
-                    for (p = 0; p <= position && read_ok; ++p) {
-                        float dot = 0.0f;
-                        size_t d;
-
-                        for (d = 0; d < cfg->head_dim; ++d) {
-                            void *key_ptr = NULL;
-                            lis_status ks =
-                                lis_kv_cache_key_ptr(
-                                    &runtime->kv_cache, layer, 0, p,
-                                    0, d, &key_ptr);
-
-                            if (ks != LIS_STATUS_OK) {
-                                read_ok = 0;
-                                break;
-                            }
-                            dot += scratch->q[d] *
-                                   lis_scalar_read(
-                                       runtime->kv_cache.layout.dtype,
-                                       key_ptr, 0);
-                        }
-                        recon[p] = dot * scale;
-                    }
-                    if (read_ok) {
-                        const size_t r_dims[1] = { used_positions };
-
-                        lis_checkpoint_diagnostic(
-                            checkpoint_step, checkpoint_phase,
-                            "layer.1.attn_scores_head0_recon",
-                            r_dims, 1, recon, used_positions,
-            runtime);
-                    }
-                    free(recon);
-                }
-            }
-            {
-                /* Reconstruct head-0 scores using the fp32 K
-                   snapshot buffer (bypasses fp16 KV-cache loss). */
-                const float scale = 1.0f / sqrtf((float)cfg->head_dim);
-                const size_t needed_fp32 =
-                    used_positions * cfg->head_dim;
-
-                if (s_dbg_l1_k_fp32 != NULL &&
-                    s_dbg_l1_k_fp32_cap >= needed_fp32) {
-                    float *recon_fp32 = (float *)malloc(
-                        used_positions * sizeof(float));
-
-                    if (recon_fp32 != NULL) {
-                        size_t p;
-
-                        for (p = 0; p <= position; ++p) {
-                            float dot = 0.0f;
-                            size_t d;
-
-                            for (d = 0; d < cfg->head_dim; ++d) {
-                                dot += scratch->q[d] *
-                                       s_dbg_l1_k_fp32[
-                                           p * cfg->head_dim + d];
-                            }
-                            recon_fp32[p] = dot * scale;
-                        }
-                        {
-                            const size_t r_dims[1] = {
-                                used_positions
-                            };
-
-                            lis_checkpoint_diagnostic(
-                                checkpoint_step, checkpoint_phase,
-                                "layer.1.attn_scores_head0_fp32k",
-                                r_dims, 1, recon_fp32,
-                                used_positions,
-            runtime);
-                        }
-                        free(recon_fp32);
-                    }
-                }
-            }
-            {
-                /* Single-position comparison: last position only,
-                   fp32 K (from scratch) vs reported (from cache). */
-                const float scale = 1.0f / sqrtf((float)cfg->head_dim);
-                float dot_fp32 = 0.0f;
-                size_t d;
-
-                for (d = 0; d < cfg->head_dim; ++d) {
-                    dot_fp32 += scratch->q[d] * scratch->k[d];
-                }
-                {
-                    const float val_fp32 = dot_fp32 * scale;
-                    const float val_reported =
-                        scratch->scores[position];
-                    const size_t one_dims[1] = { 1 };
-
-                    lis_checkpoint_diagnostic(
-                        checkpoint_step, checkpoint_phase,
-                        "layer.1.attn_scores_head0_pos_last_fp32",
-                        one_dims, 1, &val_fp32, 1,
-            runtime);
-                    lis_checkpoint_diagnostic(
-                        checkpoint_step, checkpoint_phase,
-                        "layer.1.attn_scores_head0_pos_last_reported",
-                        one_dims, 1, &val_reported, 1,
-            runtime);
-                }
-            }
-            lis_checkpoint_strided_diagnostic(
-                checkpoint_step, checkpoint_phase, "layer.1.attn_probs",
-                scratch->attn_probs, cfg->attention_head_count,
-                cfg->context.configured_max_tokens, used_positions,
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.attn_context", h_dims, 1,
-                                      scratch->attn, h_dims[0],
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 7U) {
-            const size_t used_positions = position + 1U;
-            const size_t h_dims[1] = {
-                cfg->attention_head_count * cfg->head_dim
-            };
-
-            lis_checkpoint_strided_diagnostic(
-                checkpoint_step, checkpoint_phase, "layer.7.attn_scores",
-                scratch->scores, cfg->attention_head_count,
-                cfg->context.configured_max_tokens, used_positions,
-            runtime);
-            lis_checkpoint_strided_diagnostic(
-                checkpoint_step, checkpoint_phase, "layer.7.attn_probs",
-                scratch->attn_probs, cfg->attention_head_count,
-                cfg->context.configured_max_tokens, used_positions,
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.attn_context", h_dims, 1,
-                                      scratch->attn, h_dims[0],
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t used_positions = position + 1U;
-            const size_t h_dims[1] = {
-                cfg->attention_head_count * cfg->head_dim
-            };
-
-            lis_checkpoint_strided_diagnostic(
-                checkpoint_step, checkpoint_phase, "layer.8.attn_scores",
-                scratch->scores, cfg->attention_head_count,
-                cfg->context.configured_max_tokens, used_positions,
-            runtime);
-            lis_checkpoint_strided_diagnostic(
-                checkpoint_step, checkpoint_phase, "layer.8.attn_probs",
-                scratch->attn_probs, cfg->attention_head_count,
-                cfg->context.configured_max_tokens, used_positions,
-            runtime);
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.attn_context", h_dims, 1,
-                                      scratch->attn, h_dims[0],
-            runtime);
-        }
+        lis_llama_observe_attention(&observer, scratch);
         status = lis_layer_tensor(model, layer, "o_proj.weight", o_dims, 2,
                                   &tensor);
         if (status != LIS_STATUS_OK) return status;
         lis_matvec(tensor, scratch->attn, o_dims[0], o_dims[1],
                    scratch->attn_out, runtime->pool);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view view = {
-                .data = scratch->attn_out,
-                .rank = 1U,
-                .shape = { cfg->hidden_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->hidden_size,
-                .physical_element_count = cfg->hidden_size
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime,
-                LIS_INTRA_LAYER_STAGE_ATTENTION_OUTPUT_PROJECTION,
-                checkpoint_step, layer, position, &view);
-        }
-        if (emit_legacy_checkpoints && layer == 0U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.attn_out", h_dims, 1,
-                                      scratch->attn_out, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.attn_out", h_dims, 1,
-                                      scratch->attn_out, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 7U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.attn_out", h_dims, 1,
-                                      scratch->attn_out, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.attn_out", h_dims, 1,
-                                      scratch->attn_out, cfg->hidden_size,
-            runtime);
-        }
+        lis_llama_observe_vector(&observer,
+                                 LIS_INTRA_LAYER_STAGE_ATTENTION_OUTPUT_PROJECTION,
+                                 "attn_out", scratch->attn_out,
+                                 cfg->hidden_size);
         lis_residual_add(scratch->hidden, scratch->attn_out, cfg->hidden_size);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view view = {
-                .data = scratch->hidden,
-                .rank = 1U,
-                .shape = { cfg->hidden_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->hidden_size,
-                .physical_element_count = cfg->hidden_size
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_POST_ATTENTION_RESIDUAL,
-                checkpoint_step, layer, position, &view);
-        }
-        if (emit_legacy_checkpoints && layer == 0U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.post_attn_residual", h_dims,
-                                      1, scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.post_attn_residual", h_dims,
-                                      1, scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 7U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.post_attn_residual", h_dims,
-                                      1, scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.post_attn_residual", h_dims,
-                                      1, scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
+        lis_llama_observe_vector(&observer,
+                                 LIS_INTRA_LAYER_STAGE_POST_ATTENTION_RESIDUAL,
+                                 "post_attn_residual", scratch->hidden,
+                                 cfg->hidden_size);
 
         status = lis_layer_tensor(model, layer, "mlp_norm.weight", norm_dims,
                                   1, &tensor);
         if (status != LIS_STATUS_OK) return status;
         lis_rms_norm_eps(scratch->hidden, tensor, cfg->hidden_size,
                          cfg->rms_norm_eps, scratch->norm, runtime->pool);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view view = {
-                .data = scratch->norm,
-                .rank = 1U,
-                .shape = { cfg->hidden_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->hidden_size,
-                .physical_element_count = cfg->hidden_size
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_MLP_NORM_OUTPUT,
-                checkpoint_step, layer, position, &view);
+        if (observer.intra) {
+            lis_llama_capture_vector(&observer,
+                                     LIS_INTRA_LAYER_STAGE_MLP_NORM_OUTPUT,
+                                     scratch->norm, cfg->hidden_size);
         }
 
         status = lis_layer_tensor(model, layer, "gate_proj.weight",
@@ -1603,146 +1271,32 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
         if (status != LIS_STATUS_OK) return status;
         lis_matvec(tensor, scratch->norm, mlp_in_dims[0], mlp_in_dims[1],
                    scratch->up, runtime->pool);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view gate_view = {
-                .data = scratch->gate,
-                .rank = 1U,
-                .shape = { cfg->intermediate_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->intermediate_size,
-                .physical_element_count = cfg->intermediate_size
-            };
-            const lis_intra_layer_fp32_view up_view = {
-                .data = scratch->up,
-                .rank = 1U,
-                .shape = { cfg->intermediate_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->intermediate_size,
-                .physical_element_count = cfg->intermediate_size
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_MLP_GATE_PROJECTION,
-                checkpoint_step, layer, position, &gate_view);
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_MLP_UP_PROJECTION,
-                checkpoint_step, layer, position, &up_view);
+        if (observer.intra) {
+            lis_llama_capture_vector(&observer,
+                                     LIS_INTRA_LAYER_STAGE_MLP_GATE_PROJECTION,
+                                     scratch->gate, cfg->intermediate_size);
+            lis_llama_capture_vector(&observer,
+                                     LIS_INTRA_LAYER_STAGE_MLP_UP_PROJECTION,
+                                     scratch->up, cfg->intermediate_size);
         }
         lis_swiglu(scratch->gate, scratch->up, cfg->intermediate_size,
                    scratch->mlp, runtime->pool);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view view = {
-                .data = scratch->mlp,
-                .rank = 1U,
-                .shape = { cfg->intermediate_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->intermediate_size,
-                .physical_element_count = cfg->intermediate_size
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_MLP_GATED_ACTIVATION,
-                checkpoint_step, layer, position, &view);
+        if (observer.intra) {
+            lis_llama_capture_vector(&observer,
+                                     LIS_INTRA_LAYER_STAGE_MLP_GATED_ACTIVATION,
+                                     scratch->mlp, cfg->intermediate_size);
         }
         status = lis_layer_tensor(model, layer, "down_proj.weight",
                                   mlp_down_dims, 2, &tensor);
         if (status != LIS_STATUS_OK) return status;
         lis_matvec(tensor, scratch->mlp, mlp_down_dims[0], mlp_down_dims[1],
                    scratch->mlp_out, runtime->pool);
-        if (capture_intra_layer && layer == intra_record->target_layer) {
-            const lis_intra_layer_fp32_view view = {
-                .data = scratch->mlp_out,
-                .rank = 1U,
-                .shape = { cfg->hidden_size },
-                .element_strides = { 1U },
-                .logical_element_count = cfg->hidden_size,
-                .physical_element_count = cfg->hidden_size
-            };
-
-            lis_llama_observe_intra_layer(
-                runtime, LIS_INTRA_LAYER_STAGE_MLP_DOWN_PROJECTION,
-                checkpoint_step, layer, position, &view);
-        }
-        if (emit_legacy_checkpoints && layer == 0U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.mlp_out", h_dims, 1,
-                                      scratch->mlp_out, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.mlp_out", h_dims, 1,
-                                      scratch->mlp_out, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 7U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.mlp_out", h_dims, 1,
-                                      scratch->mlp_out, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.mlp_out", h_dims, 1,
-                                      scratch->mlp_out, cfg->hidden_size,
-            runtime);
-        }
+        lis_llama_observe_vector(&observer,
+                                 LIS_INTRA_LAYER_STAGE_MLP_DOWN_PROJECTION,
+                                 "mlp_out", scratch->mlp_out,
+                                 cfg->hidden_size);
         lis_residual_add(scratch->hidden, scratch->mlp_out, cfg->hidden_size);
-        if (emit_legacy_checkpoints && layer == 0U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.0.post_mlp_residual", h_dims,
-                                      1, scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 1U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.1.post_mlp_residual", h_dims,
-                                      1, scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 7U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.7.post_mlp_residual", h_dims,
-                                      1, scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-        if (emit_legacy_checkpoints && layer == 8U) {
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
-                                      "layer.8.post_mlp_residual", h_dims,
-                                      1, scratch->hidden, cfg->hidden_size,
-            runtime);
-        }
-
-        if (emit_checkpoints &&
-            lis_layer_trace_layout_selects_layer(layer, cfg->layer_count)) {
-            char name[64];
-            const size_t h_dims[1] = { cfg->hidden_size };
-
-            if (snprintf(name, sizeof(name), "layer.%zu.output", layer) < (int)sizeof(name)) {
-                if (layer == 7U && strcmp(name, "layer.7.output") != 0) {
-                    return LIS_STATUS_INVALID_ARGUMENT;
-                }
-                lis_checkpoint_layer_output_diagnostic(
-                    checkpoint_step, checkpoint_phase, name, h_dims, 1,
-                    scratch->hidden, cfg->hidden_size, runtime, layer);
-            }
-        }
+        lis_llama_observe_layer_output(&observer, scratch->hidden);
     }
 
     {
@@ -1762,8 +1316,7 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
 
         lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
                                   "final_norm", h_dims, 1, scratch->norm,
-                                  cfg->hidden_size,
-            runtime);
+                                  cfg->hidden_size, runtime);
     }
 
     dims[0] = cfg->vocab_size;
@@ -1787,8 +1340,7 @@ static lis_status lis_llama_forward_token(lis_runtime_context *runtime,
 
         lis_checkpoint_diagnostic(checkpoint_step, checkpoint_phase,
                                   "logits", l_dims, 1, out_logits,
-                                  cfg->vocab_size,
-            runtime);
+                                  cfg->vocab_size, runtime);
     }
 
     return LIS_STATUS_OK;
