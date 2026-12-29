@@ -98,6 +98,19 @@ identities. The golden path additionally checks exact model/config/input
 identities and distinct backend identities. It writes a bounded Actions step
 summary and uploads the report, summary, ledger, and acceptance manifest.
 
+Each piece of evidence proves a different thing, so none replaces another:
+
+| Evidence | Made | Proves | Does not prove |
+|---|---|---|---|
+| Acceptance manifest | Before the build | The commit had no tracked changes. Records the commit, production source, `pyproject.toml`, `tools/requirements.txt`, and the workflow and Makefile. | Which binary, model, or settings ran |
+| Build sidecar `<binary>.lis-build.json` | By the build | Which source, compiler, flags, and SIMD setting the builder recorded for exactly these binary bytes. A changed binary, or a sidecar left from an older one, is rejected. | That the compiler is trustworthy. A sidecar is a record, not a signature. |
+| Report, summary, and ledger | By the run | Which source, binary, model, config, input, and backend each side used, and the verdict and cleanup result. In an acceptance run the candidate's sidecar must name the source in the acceptance manifest, or the run stops. | In an ordinary run, that the source was a clean commit |
+| `ci_gate.py` | After the run | The files above are private and unchanged in form, agree with each other and with the observed exit code, and the source still matches the acceptance manifest. For the public model it also checks the model, config, input, and backend identities. | Anything about inputs that it does not receive |
+
+The gate checks the commit and source again, but only compares the dependency and
+command digests of the manifest in form. It relies on the clean commit for those
+files, and they are recorded for later inspection.
+
 The PR job is limited to 15 minutes. The public-model job is limited to 30
 minutes, requires at least 2 GiB free disk before acquisition, bounds each
 download to its exact manifest size and time window, uses one inference thread,

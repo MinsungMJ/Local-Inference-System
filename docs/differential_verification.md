@@ -1,56 +1,52 @@
 # Differential Verification & First-Divergence Locator — Design Contract
 
 - Contract status: Approved
-- Implemented diagnostic boundary: Pass 0 calibration, Pass 1 selected-token
-  localization, Pass 2 prefix and policy reproduction, and Pass 3
-  coverage-scoped Llama layer localization, plus Pass 4 coverage-scoped Llama
-  intra-layer localization
-- Frozen Pass 4 contract: the immutable P4-1 taxonomy, identity, digest,
-  coverage, status, and evidence-ceiling snapshot remains authoritative; the
-  additive producer, runtime capture, parsing, localization, and result
-  serialization defined by it are implemented
-- Pass 5 M0 product contract: Approved and frozen in
-  `docs/lis_verify_contract.md`; contract-only module, conformance fixtures, and
-  parity tests are implemented
-- Pass 5 M1 product spine: installable packaging, strict CLI parsing, canonical
-  report model/publication, deterministic summaries, private attempt ledger,
-  explicit stage machine, and bounded subprocess primitives are implemented
-- Pass 5 M2 model-free Alpha: the packaged seeded `demo` adapter exercises the
-  actual Pass 0–4 consumers and emits a unified bounded `REGRESSION`
-- Pass 5 M3 real execution: source-bound `backend` and `runtime` adapters,
-  binary-adjacent provenance, forced-prefix reproduction, and fresh bounded
-  Pass 3/4 recapture are implemented
 - Base contract — Implementation status: Planned / Not yet implemented
 - Contract version: 1.0
 
-This document combines the original differential-verification design contract
-with additive implemented diagnostic stages. The base `verification_report`,
-exhaustive tensor comparison, and confirmatory verdict surfaces remain
-unimplemented. Their approved contracts are retained for future work.
+LIS Verify compares two LIS runs and, when their selected tokens differ, looks
+for the first difference it can observe. This document holds the contracts of
+its diagnostic stages, Pass 0 to Pass 4. It also keeps the original base
+contract, whose `verification_report`, exhaustive tensor comparison, and
+confirmatory verdicts are not implemented.
 
-Pass 5 M0 added a separate customer-product contract namespace,
-`lis.verification_report/v1`. It freezes five customer verdicts, exhaustive
-Pass-local aggregation, exit and strict-policy behavior, final stage state,
-attempt/ledger rules, cleanup/residue semantics, report bounds, and the future
-forced-prefix source-binding design. M1 now implements the executable and
-report/lifecycle spine without changing those semantics. M2 connects the
-seeded `demo`; M3 connects the real backend/runtime evidence workflows.
+### Current support
 
-The implemented boundary includes token mismatch localization,
-mismatch-boundary reproduction, source-bound producer artifacts,
-coverage-scoped Llama layer-output localization, and coverage-scoped Llama
-intra-layer localization. These results are bounded diagnostic evidence. They
-do not prove tensor equality, confirm the first numeric or operation-level
-divergence, identify a root cause, or establish complete coverage. Qwen3
-inference remains supported only within its documented runtime scope and does
-not provide the layout required for layer or intra-layer localization.
+| Step | What runs today | When it runs |
+|---|---|---|
+| Entry points | `lis-verify demo`, `backend`, and `runtime`; `make verify-diff` | On request |
+| Pass 0 | Checks that the two runs are comparable | Always |
+| Pass 1 | Finds the first different selected token | Always |
+| Pass 2 | Reproduces that mismatch in two new runs | The tokens differ |
+| Pass 3A, recapture, Pass 3B | Finds the first Llama layer whose recorded output differs, then confirms it in new runs | The mismatch was reproduced and both runs used the same backend |
+| Pass 4 | Narrows the difference to a stage inside that layer | Pass 3B confirmed a layer |
 
-The Pass 4 intra-layer contract was frozen separately before implementation so
-the C producer and Python tooling share one taxonomy, coordinate grammar,
-digest domain, and evidence ceiling. Its implementation adds opt-in Llama
-decode capture for one selected layer and a Python localization/serialization
-surface. It does not add a standalone Pass 4 CLI execution command or raise
-the frozen evidence ceiling.
+If the two runs used different backends, the workflow stops after Pass 2 and
+names no layer. Pass 3 and Pass 4 compare exact bits, and correct backends round
+differently, so the first layer would be reported wherever the fault is. See
+[section 6 of the product contract](lis_verify_contract.md#6-stage-state).
+
+These results are bounded diagnostic evidence. They do not prove tensor
+equality, confirm the first numeric or operation-level divergence, identify a
+root cause, or establish complete coverage. Qwen3 inference is supported only
+within its documented runtime scope and does not provide the layout required for
+layer or intra-layer localization.
+
+### Where each contract is
+
+| Question | Authority |
+|---|---|
+| Verdicts, exit codes, stage states, final report, ledger, cleanup | [`lis_verify_contract.md`](lis_verify_contract.md) and `tools/test_fixtures/lis_verify_contract/` |
+| Pass 0 to Pass 4 | Sections 22 to 27 here and `tools/test_fixtures/differential_verification_contract.json` |
+| Checkpoint artifacts written by the C program | Section 25 here |
+| Base contract, for future work only | Sections 2 to 20 here |
+| How the commands run and what they need | [`lis_verify_product_spine.md`](lis_verify_product_spine.md) |
+| Public-model check and CI evidence | [`lis_verify_golden.md`](lis_verify_golden.md) |
+
+The JSON blocks between `INDEX-BEGIN` and `INDEX-END` markers copy the fixtures,
+and tests compare the two. Fields in them such as `status` and
+`implementation_status` describe the day a contract was frozen. For what works
+today, use the table above and section 21. Section 28 lists the milestones.
 
 ## 1. Status and Scope
 
@@ -74,16 +70,13 @@ boundary:
 - exhaustive tensor comparison,
 - confirmatory numeric or first-divergence verdicts,
 - production of the base `verification_report` artifact,
-- standalone differential-verification execution commands or
-  confirm-checkpoint flags,
-- a `verify-diff` make target,
+- a standalone command for one Pass, or confirm-checkpoint flags,
 - LIS Inspect verification views,
 - an external semantic adapter.
 
-The Pass 5 M0 contract surface and M1 product spine are implemented separately
-from the real runtime comparison adapters. The schema and golden examples are
-conformance inputs; M1 model-free integration tests may publish them through an
-injected runner, but they are not production or acceptance evidence.
+The schema and golden examples are conformance inputs. Model-free integration
+tests may publish them through an injected runner, but they are not production
+or acceptance evidence.
 
 Comparison Modes A and B remain the intended minimum scope of the original base
 contract. Mode C is deferred. Implemented localization remains bounded to
@@ -734,7 +727,9 @@ Implemented:
 - strict Pass 4 parent/source binding and runtime-artifact parsing,
 - coverage-scoped intra-layer localization and bounded result serialization,
 - isolated test-only integration controls and two-generation real-artifact
-  revalidation.
+  revalidation,
+- the `lis-verify demo`, `backend`, and `runtime` commands and the
+  `make verify-diff` target.
 
 Frozen contract snapshot retained unchanged:
 
@@ -757,8 +752,7 @@ Not implemented:
   production,
 - production of the base `verification_report` artifact,
 - runtime support for the base `verification_inconclusive` result class,
-- a standalone differential-verification execution CLI,
-- a `verify-diff` make target,
+- a standalone execution CLI for one Pass,
 - LIS Inspect verification views,
 - the Mode-C external semantic adapter.
 
@@ -1267,7 +1261,8 @@ The producer prerequisite is frozen before C/runtime and Pass 3 core
 implementation. One CLI inference execution samples exactly 16 unmodified
 bytes from the operating-system CSPRNG before inference or related artifact
 emission and serializes them as `aset1:<32 lowercase hexadecimal
-characters>`. The value is propagated unchanged to every related artifact
+characters>`. This also applies to a run that writes no artifact, so such a run
+fails too when the operating system has no random bytes. The value is propagated unchanged to every related artifact
 successfully emitted by that execution. Entropy failure aborts without a
 fallback.
 
@@ -1528,7 +1523,9 @@ coordinates in validated common comparable coverage. SHA-256 checkpoint
 digests are bounded observed-representation evidence: mismatch localizes an
 earliest observable suspect interval, while match proves neither tensor
 equality nor whole-runtime equivalence. Sparse intervals preserve unobserved
-layers. Qwen3 and legacy layouts are unsupported.
+layers. Qwen3 and legacy layouts are unsupported. `lis-verify` does not run
+Pass 3 on two different backends, because their digests differ in correct layers
+too.
 
 Pass 3 emits only local conservative downstream dispositions. It does not
 certify Pass 4 or Pass 5 readiness and has no automatic frozen success
@@ -1812,7 +1809,8 @@ implemented surfaces are:
 - the `--intra-layer-checkpoints LAYER` evidence-capture flag.
 
 Localization is a `lis_verify` Python library surface, not a standalone Pass 4
-CLI execution command. The outer evidence artifact retains schema
+CLI execution command. `lis-verify` calls it only when both runs used the same
+backend. The outer evidence artifact retains schema
 `lis.execution_artifact/v1` and kind `layer_trace`. The additive producer-side
 field names are `intra_layer_checkpoint_layout` and `intra_layer_trace`.
 Enabled recapture manifests conditionally bind
@@ -2118,3 +2116,20 @@ status.
 | LIS Inspect rendering for Pass 4 blocks/results | Not required and not implemented |
 | Qwen3 intra-layer localization | Unsupported |
 | Numeric confirmation, first-operation proof, or root-cause identification | Not claimed |
+
+## 28. Milestone history
+
+This section is a record, not a contract.
+
+| Milestone | Result |
+|---|---|
+| Base contract | Approved as a design. Its report and confirmatory verdicts were never implemented. |
+| Pass 0 to Pass 3 | Calibration, token localization, reproduction, source-bound C artifacts, and Llama layer localization. |
+| Pass 4, P4-1 | The intra-layer taxonomy, identity, digest, coverage, status, and evidence-ceiling contract was frozen before implementation, so the C and Python sides share one definition. |
+| Pass 4 | Capture of one selected Llama layer, artifact parsing, localization, and result serialization. |
+| Pass 5 M0 | Pass 5 M0 product contract: Approved and frozen in `docs/lis_verify_contract.md`, under the separate schema `lis.verification_report/v1`. |
+| Pass 5 M1 | Installable package, strict command line, report publication, private attempt ledger, stage machine, and bounded subprocesses. |
+| Pass 5 M2 | The model-free `demo`, which runs the actual Pass 0 to Pass 4 code on packaged data with a seeded mismatch. |
+| Pass 5 M3 | Real `backend` and `runtime` runs, build provenance beside each binary, forced-prefix reproduction, and new captures for Pass 3 and Pass 4. |
+| Pass 5 M4 | Pinned public model, CI gates, and `make verify-diff`. |
+| December 2026 | A mismatch between different backends stops after Pass 2. |
