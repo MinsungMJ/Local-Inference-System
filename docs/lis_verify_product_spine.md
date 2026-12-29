@@ -117,8 +117,11 @@ An equal real pair stops after Pass 1 and records Pass 2–4 as
 `not_applicable`. A mismatch runs an independent paired reproduction. For a
 non-empty prefix, the C producer recomputes the applied count/digest and binds
 the run to Pass 0, the role-specific original report, Pass 1, and localization.
-Only verified reproduction can enter Pass 3A. A discovered layer then triggers
-one fresh bounded recapture generation before Pass 3B and Pass 4.
+Only verified reproduction by two runs on the same backend can enter Pass 3A. A
+discovered layer then triggers one fresh bounded recapture generation before
+Pass 3B and Pass 4. If the two backends differ, Pass 3A through Pass 4 are
+`not_applicable` and the report names no layer; see
+[contract section 6](lis_verify_contract.md#6-stage-state).
 
 The final report is the only customer-result source of truth. `summary.md` and
 terminal output are deterministic projections and cannot strengthen evidence.

@@ -235,6 +235,16 @@ Aggregation is the exception that must execute over terminal success and
 failure states so that a bounded customer result can be emitted. Equal-token
 early stop marks Pass 2 through Pass 4 and recapture `not_applicable`.
 
+A selected-token mismatch between two different backends stops after Pass 2.
+Pass 3A, recapture, Pass 3B, and Pass 4 are `not_applicable`, both localization
+intervals are null, and the evidence ceiling is `token_localization_only`. The
+verdict stays `REGRESSION` with the first mismatching step and the same exit
+code. Layer digests compare exact bits, and correct backends add in a different
+order, so their digests differ in layers that have no fault. The backend names in
+the two original run reports decide this, not the command: it also applies to
+`runtime` with a scalar and an AVX2 build. Numeric differences between backends
+are checked by the kernel tests and the reference-logits tests instead.
+
 ## 7. Attempts and append-only ledger
 
 Every product execution is classified before it starts as
@@ -403,6 +413,10 @@ The following block mirrors the corresponding fields in
 <!-- LIS-VERIFY-CONTRACT-INDEX-END -->
 
 ## 12. Implementation transition
+
+Amendment, December 2026: section 6 now ends a cross-backend mismatch after
+Pass 2. Every field, enum value, and exit code is unchanged, and a report that
+was valid before is still valid, so the contract version stays the same.
 
 M1 consumed this contract to implement packaging, parsing, report models,
 canonical bundle publication, deterministic rendering, state-machine

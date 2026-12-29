@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+import random
 import struct
 
 from lis_verify.execution import ExecutionResult
@@ -119,12 +121,79 @@ def write_fake_binary(path: Path, role: str) -> Path:
     return path
 
 
+def write_dense_llama(directory: Path, *, layers: int = 3) -> Path:
+    """Write a small Llama whose weights are not trivial.
+
+    Scalar and AVX2 kernels add in a different order, so this model gives them
+    different intermediate bits. ``write_tiny_llama`` cannot: it is one wide.
+    """
+    hidden, heads, kv_heads, head_dim, intermediate, vocab = 24, 6, 2, 4, 20, 11
+    shapes: dict[str, tuple[int, ...]] = {
+        "model.embed_tokens.weight": (vocab, hidden),
+        "model.norm.weight": (hidden,),
+        "lm_head.weight": (vocab, hidden),
+    }
+    for layer in range(layers):
+        prefix = f"model.layers.{layer}"
+        shapes[f"{prefix}.self_attn.q_proj.weight"] = (heads * head_dim, hidden)
+        shapes[f"{prefix}.self_attn.k_proj.weight"] = (kv_heads * head_dim, hidden)
+        shapes[f"{prefix}.self_attn.v_proj.weight"] = (kv_heads * head_dim, hidden)
+        shapes[f"{prefix}.self_attn.o_proj.weight"] = (hidden, heads * head_dim)
+        shapes[f"{prefix}.mlp.gate_proj.weight"] = (intermediate, hidden)
+        shapes[f"{prefix}.mlp.up_proj.weight"] = (intermediate, hidden)
+        shapes[f"{prefix}.mlp.down_proj.weight"] = (hidden, intermediate)
+        shapes[f"{prefix}.input_layernorm.weight"] = (hidden,)
+        shapes[f"{prefix}.post_attention_layernorm.weight"] = (hidden,)
+    source = random.Random(7)
+    header: dict[str, dict[str, object]] = {}
+    payload = bytearray()
+    for name, shape in shapes.items():
+        start = len(payload)
+        for _ in range(math.prod(shape)):
+            payload += struct.pack(
+                "<f",
+                1.0 if len(shape) == 1 else source.uniform(-0.4, 0.4),
+            )
+        header[name] = {
+            "dtype": "F32",
+            "shape": list(shape),
+            "data_offsets": [start, len(payload)],
+        }
+    directory.mkdir(mode=0o700)
+    header_bytes = json.dumps(header).encode("utf-8")
+    (directory / "model.safetensors").write_bytes(
+        struct.pack("<Q", len(header_bytes)) + header_bytes + bytes(payload)
+    )
+    config = {
+        "head_dim": head_dim,
+        "hidden_size": hidden,
+        "intermediate_size": intermediate,
+        "max_position_embeddings": 128,
+        "model_type": "llama",
+        "num_attention_heads": heads,
+        "num_hidden_layers": layers,
+        "num_key_value_heads": kv_heads,
+        "rope_theta": 10000.0,
+        "torch_dtype": "float32",
+        "vocab_size": vocab,
+    }
+    (directory / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    return directory
+
+
 def _sha(number: int) -> str:
     return f"sha256:{number:064x}"
 
 
-def _manifest(candidate: bool, *, checkpoint: int | None, intra: int | None) -> dict:
-    binary_hex = "b" * 16 if candidate else "a" * 16
+def _manifest(
+    candidate: bool,
+    *,
+    checkpoint: int | None,
+    intra: int | None,
+    backend: str,
+    same_binary: bool,
+) -> dict:
+    binary_hex = "b" * 16 if candidate and not same_binary else "a" * 16
     runtime = {
         "configured_context": 128,
         "batch_size": 1,
@@ -165,10 +234,10 @@ def _manifest(candidate: bool, *, checkpoint: int | None, intra: int | None) -> 
         },
         "runtime": runtime,
         "backend": {
-            "name": "reference",
+            "name": backend,
             "fingerprint": {
                 "algorithm": "fnv1a64",
-                "hex": "f" * 16,
+                "hex": ("f" if backend == "reference" else "9") * 16,
             },
         },
     }
@@ -337,10 +406,24 @@ def _layer_trace(
 
 
 class SeededMismatchExecutor:
-    """Writes source-consistent artifacts for a step-2 runtime mismatch."""
+    """Writes source-consistent artifacts for a step-2 mismatch.
 
-    def __init__(self) -> None:
+    The roles differ by binary name (runtime mode) or, with ``by_environment``,
+    by the ``LIS_SIMD`` setting that backend mode gives its reference run.
+    """
+
+    def __init__(
+        self,
+        *,
+        reference_backend: str = "reference",
+        candidate_backend: str = "reference",
+        by_environment: bool = False,
+    ) -> None:
         self.calls = 0
+        self.intra_calls = 0
+        self.reference_backend = reference_backend
+        self.candidate_backend = candidate_backend
+        self.by_environment = by_environment
 
     @staticmethod
     def _option(argv, name: str) -> str | None:
@@ -350,16 +433,25 @@ class SeededMismatchExecutor:
             return None
 
     def run(self, argv, **kwargs):
-        del kwargs
         self.calls += 1
-        candidate = "candidate" in Path(argv[0]).name
+        if self.by_environment:
+            candidate = "LIS_SIMD" not in kwargs["environment"]
+        else:
+            candidate = "candidate" in Path(argv[0]).name
         checkpoint_text = self._option(argv, "--layer-checkpoints")
         checkpoint = int(checkpoint_text) if checkpoint_text is not None else None
         intra_text = self._option(argv, "--intra-layer-checkpoints")
         intra = int(intra_text) if intra_text is not None else None
+        self.intra_calls += intra is not None
         report_path = Path(self._option(argv, "--report-json"))
         artifact_set_id = f"aset1:{self.calls:032x}"
-        manifest = _manifest(candidate, checkpoint=checkpoint, intra=intra)
+        manifest = _manifest(
+            candidate,
+            checkpoint=checkpoint,
+            intra=intra,
+            backend=self.candidate_backend if candidate else self.reference_backend,
+            same_binary=self.by_environment,
+        )
         binding_path = self._option(argv, "--forced-prefix-binding-json")
         if binding_path is None:
             selected = [0, 1, 1 if candidate else 0, 2, 0, 1, 2, 0]

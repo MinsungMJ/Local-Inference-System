@@ -47,6 +47,12 @@
     "pass3b_authoritative_localization",
     "pass4_intra_layer_localization"
   ],
+  "cross_backend_mismatch_not_applicable": [
+    "pass3a_discovery",
+    "bounded_recapture",
+    "pass3b_authoritative_localization",
+    "pass4_intra_layer_localization"
+  ],
   "attempt_identity": {
     "format": "lisa1:<32 lowercase hex>",
     "entropy_bits": 128,

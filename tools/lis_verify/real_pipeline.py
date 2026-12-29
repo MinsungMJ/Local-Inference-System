@@ -729,6 +729,45 @@ def run_real_pipeline(
                 warning="The selected-token regression was proven, but reproduction evidence was incomplete.",
             )
 
+        backends = (
+            _backend_name(reference_original.report),
+            _backend_name(candidate_original.report),
+        )
+        if backends[0] != backends[1]:
+            # Correct backends round differently, so their digests differ in
+            # every layer and the first captured one would always be blamed.
+            _finish_until_aggregation(
+                context,
+                state=StageState.NOT_APPLICABLE,
+                reason=(
+                    "Layer digests cannot locate a fault between different "
+                    "backends."
+                ),
+            )
+            return _report(
+                context,
+                verdict=CustomerVerdict.REGRESSION,
+                reason_codes=["selected_token_mismatch"],
+                policy_reason="selected_token_regression",
+                identities=identities,
+                pass1=pass1,
+                coverage=_empty_coverage("selected_tokens"),
+                evidence_tier="selected_token_array_exact",
+                evidence_ceiling="token_localization_only",
+                next_action={
+                    "code": "check_kernels_or_compare_same_backend",
+                    "summary": (
+                        "Run the kernel and reference-logits tests, or compare "
+                        "two builds that use the same backend to locate a layer."
+                    ),
+                },
+                warnings=[
+                    "No layer was reported: the runs used the "
+                    f"{backends[0]} and {backends[1]} backends, whose "
+                    "intermediate bits differ even when both are correct."
+                ],
+            )
+
         context.start_stage("pass3a_discovery")
         if reference_reproduction.layer_trace is None or candidate_reproduction.layer_trace is None:
             raise RealExecutionError("Pass 3A layer trace is unavailable")
