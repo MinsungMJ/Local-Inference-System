@@ -1796,6 +1796,167 @@ static lis_status lis_cli_write_layer_trace_artifact(
     return lis_layer_trace_artifact_write(&artifact, layer_trace_record);
 }
 
+/* What both generation loops share. `perf` is NULL for validation logits. */
+typedef struct {
+    const lis_model_config *config;
+    const lis_tokenizer *tok;
+    const lis_cli_selection_policy *policy;
+    int diagnostics_enabled;
+    lis_perf_report *perf;
+    lis_cli_execution_record *record;
+    lis_trace_record *trace_record;
+    lis_cli_token_set generated;
+    int emitted_token;
+} lis_cli_generation;
+
+/* One selected token, until its forward step has succeeded. */
+typedef struct {
+    size_t index;
+    const char *phase;
+    size_t token_id;
+    int should_stop;
+    lis_cli_generation_stop_reason stop_reason;
+    lis_cli_selection_diagnostics selection;
+    lis_cli_topk_result topk;
+} lis_cli_generation_step;
+
+static void lis_cli_generation_report_step(
+    const lis_cli_generation *generation, const lis_cli_generation_step *step,
+    lis_cli_generation_stop_reason stop_reason)
+{
+    if (generation->diagnostics_enabled) {
+        lis_cli_emit_generation_diagnostic(
+            step->index, step->token_id, generation->tok, stop_reason,
+            &step->selection, &step->topk, step->phase);
+    }
+}
+
+/*
+ * Select and record the next token. If step->should_stop is set, the step is
+ * complete and the token must not be fed to the model.
+ */
+static lis_status lis_cli_generation_select(lis_cli_generation *generation,
+                                            const float *logits,
+                                            size_t generation_limit,
+                                            lis_cli_generation_step *step)
+{
+    const lis_model_config *config = generation->config;
+    uint64_t cost_start_ns = lis_perf_cost_start(generation->perf);
+    lis_status status = lis_cli_select_generation_token(
+        generation->policy, logits, config->vocab_size, config,
+        generation->tok, &generation->generated, &step->token_id,
+        &step->should_stop, &step->selection);
+
+    lis_perf_cost_add(generation->perf, LIS_PERF_COST_TOKEN_SELECT,
+                      cost_start_ns, 1);
+    if (status != LIS_STATUS_OK) {
+        return status;
+    }
+#ifdef LIS_TESTING
+    (void)lis_test_control_apply_selected_token(
+        step->index, config->vocab_size, &step->token_id, &step->should_stop);
+#endif
+    if (generation->record != NULL) {
+        status = lis_cli_execution_record_append_selected(generation->record,
+                                                          step->token_id);
+        if (status != LIS_STATUS_OK) {
+            return status;
+        }
+    }
+    if (generation->diagnostics_enabled || generation->trace_record != NULL) {
+        cost_start_ns = lis_perf_cost_start(generation->perf);
+        lis_cli_extract_topk_candidates(
+            generation->policy, logits, config->vocab_size, generation->tok,
+            &generation->generated, step->token_id, &step->topk);
+        lis_perf_cost_add(generation->perf, LIS_PERF_COST_TOPK_SCAN,
+                          cost_start_ns, 1);
+    }
+    if (lis_model_config_token_is_eos(config, step->token_id)) {
+        step->stop_reason = LIS_CLI_STOP_MODEL_EOS;
+    } else if (step->should_stop) {
+        step->stop_reason = LIS_CLI_STOP_STRUCTURAL_CONTROL;
+    } else if (step->index + 1U == generation_limit) {
+        step->stop_reason = LIS_CLI_STOP_DECODE_LIMIT;
+    }
+    if (generation->trace_record != NULL) {
+        const lis_trace_phase phase = step->index == 0U ?
+            LIS_TRACE_PHASE_FIRST_DECODE : LIS_TRACE_PHASE_DECODE;
+        lis_trace_step trace_step = { 0 };
+
+        lis_cli_build_trace_step(step->index, phase, step->token_id,
+                                 &step->selection, &step->topk,
+                                 step->stop_reason, step->should_stop,
+                                 &trace_step);
+        lis_trace_record_append(generation->trace_record, &trace_step);
+    }
+    if (step->should_stop) {
+        if (generation->record != NULL) {
+            generation->record->stop_reason = step->stop_reason;
+        }
+        lis_cli_generation_report_step(generation, step, step->stop_reason);
+    }
+    return LIS_STATUS_OK;
+}
+
+/*
+ * Emit and record the token once its forward step has ended with
+ * `step_status`. *out_done is set when generation ends after it.
+ */
+static lis_status lis_cli_generation_finish_step(
+    lis_cli_generation *generation, const lis_cli_generation_step *step,
+    lis_status step_status, int *out_done)
+{
+    lis_status status;
+
+    if (step_status != LIS_STATUS_OK) {
+        const lis_cli_generation_stop_reason stop_reason =
+            step_status == LIS_STATUS_LIMIT_EXCEEDED ?
+                LIS_CLI_STOP_CONTEXT_LIMIT : LIS_CLI_STOP_RUNTIME_ERROR;
+
+        lis_cli_generation_report_step(generation, step, stop_reason);
+        if (generation->record != NULL) {
+            generation->record->stop_reason = stop_reason;
+        }
+        return step_status;
+    }
+    lis_cli_generation_report_step(generation, step, step->stop_reason);
+    status = lis_cli_emit_token(step->token_id, generation->tok,
+                                &generation->emitted_token);
+    if (status != LIS_STATUS_OK) {
+        if (generation->record != NULL) {
+            generation->record->stop_reason = LIS_CLI_STOP_RUNTIME_ERROR;
+        }
+        return status;
+    }
+    if (generation->record != NULL) {
+        status = lis_cli_execution_record_append_emitted(generation->record,
+                                                         step->token_id);
+        if (status != LIS_STATUS_OK) {
+            return status;
+        }
+    }
+    status = lis_cli_token_set_add(&generation->generated, step->token_id);
+    if (status != LIS_STATUS_OK) {
+        return status;
+    }
+    if (generation->record != NULL) {
+        generation->record->stop_reason = step->stop_reason;
+    }
+    *out_done = lis_model_config_token_is_eos(generation->config,
+                                              step->token_id);
+    return LIS_STATUS_OK;
+}
+
+static void lis_cli_generation_end_output(const lis_cli_generation *generation)
+{
+    if (generation->tok != NULL) {
+        putchar('\n');
+        fflush(stdout);
+    } else if (generation->emitted_token) {
+        putchar('\n');
+    }
+}
+
 static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
                                                  lis_tensor_view projection,
                                                  size_t generation_limit,
@@ -1807,10 +1968,18 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
                                                  lis_trace_record *trace_record)
 {
     float *logits = NULL;
-    lis_cli_token_set generated = { 0 };
     const size_t vocab_size = runtime->metadata.config.vocab_size;
-    size_t step;
-    int emitted_token = 0;
+    lis_cli_generation generation = {
+        .config = &runtime->metadata.config,
+        .tok = tok,
+        .policy = policy,
+        .diagnostics_enabled = diagnostics_enabled,
+        .perf = NULL,
+        .record = record,
+        .trace_record = trace_record
+    };
+    size_t index;
+    int done = 0;
     lis_status status = LIS_STATUS_OK;
 
     if (runtime == NULL || generation_limit == 0 || vocab_size == 0) {
@@ -1824,125 +1993,34 @@ static lis_status lis_cli_emit_generated_tokens(lis_runtime_context *runtime,
     if (logits == NULL) {
         return LIS_STATUS_NO_MEMORY;
     }
-    status = lis_cli_token_set_init(&generated, vocab_size);
+    status = lis_cli_token_set_init(&generation.generated, vocab_size);
     if (status != LIS_STATUS_OK) {
         free(logits);
         return status;
     }
 
-    for (step = 0; step < generation_limit; ++step) {
-        size_t token_id = 0;
-        int should_stop = 0;
-        lis_cli_generation_stop_reason stop_reason = LIS_CLI_STOP_NONE;
-        lis_cli_selection_diagnostics selection = { 0 };
-        lis_cli_topk_result topk = { 0 };
+    for (index = 0; !done && index < generation_limit; ++index) {
+        lis_cli_generation_step step = { .index = index, .phase = "decode" };
 
         status = lis_cli_compute_validation_logits(runtime, projection,
                                                     logits, vocab_size);
         if (status != LIS_STATUS_OK) {
             break;
         }
-        status = lis_cli_select_generation_token(
-            policy, logits, vocab_size, &runtime->metadata.config, tok,
-            &generated, &token_id, &should_stop, &selection);
+        status = lis_cli_generation_select(&generation, logits,
+                                           generation_limit, &step);
+        if (status != LIS_STATUS_OK || step.should_stop) {
+            break;
+        }
+        status = lis_cli_generation_finish_step(
+            &generation, &step, lis_runtime_decode_step(runtime), &done);
         if (status != LIS_STATUS_OK) {
-            break;
-        }
-#ifdef LIS_TESTING
-        (void)lis_test_control_apply_selected_token(
-            step, vocab_size, &token_id, &should_stop);
-#endif
-        if (record != NULL) {
-            status = lis_cli_execution_record_append_selected(record, token_id);
-            if (status != LIS_STATUS_OK) {
-                break;
-            }
-        }
-        if (diagnostics_enabled || trace_record != NULL) {
-            lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
-                                            &generated, token_id, &topk);
-        }
-        if (lis_model_config_token_is_eos(&runtime->metadata.config,
-                                          token_id)) {
-            stop_reason = LIS_CLI_STOP_MODEL_EOS;
-        } else if (should_stop) {
-            stop_reason = LIS_CLI_STOP_STRUCTURAL_CONTROL;
-        } else if (step + 1U == generation_limit) {
-            stop_reason = LIS_CLI_STOP_DECODE_LIMIT;
-        }
-        if (trace_record != NULL) {
-            lis_trace_phase phase = (step == 0) ? LIS_TRACE_PHASE_FIRST_DECODE
-                                                 : LIS_TRACE_PHASE_DECODE;
-            lis_trace_step ts = { 0 };
-
-            lis_cli_build_trace_step(step, phase, token_id, &selection, &topk,
-                                      stop_reason, should_stop, &ts);
-            lis_trace_record_append(trace_record, &ts);
-        }
-        if (should_stop) {
-            if (record != NULL) {
-                record->stop_reason = stop_reason;
-            }
-            if (diagnostics_enabled) {
-                lis_cli_emit_generation_diagnostic(step, token_id, tok,
-                                                   stop_reason, &selection,
-                                                   &topk, "decode");
-            }
-            break;
-        }
-        status = lis_runtime_decode_step(runtime);
-        if (status != LIS_STATUS_OK) {
-            if (diagnostics_enabled) {
-                stop_reason = status == LIS_STATUS_LIMIT_EXCEEDED ?
-                    LIS_CLI_STOP_CONTEXT_LIMIT : LIS_CLI_STOP_RUNTIME_ERROR;
-                lis_cli_emit_generation_diagnostic(step, token_id, tok,
-                                                   stop_reason, &selection,
-                                                   &topk, "decode");
-            }
-            if (record != NULL) {
-                record->stop_reason = status == LIS_STATUS_LIMIT_EXCEEDED ?
-                    LIS_CLI_STOP_CONTEXT_LIMIT : LIS_CLI_STOP_RUNTIME_ERROR;
-            }
-            break;
-        }
-        if (diagnostics_enabled) {
-            lis_cli_emit_generation_diagnostic(step, token_id, tok,
-                                               stop_reason, &selection,
-                                               &topk, "decode");
-        }
-        status = lis_cli_emit_token(token_id, tok, &emitted_token);
-        if (status != LIS_STATUS_OK) {
-            if (record != NULL) {
-                record->stop_reason = LIS_CLI_STOP_RUNTIME_ERROR;
-            }
-            break;
-        }
-        if (record != NULL) {
-            status = lis_cli_execution_record_append_emitted(record, token_id);
-            if (status != LIS_STATUS_OK) {
-                break;
-            }
-        }
-        status = lis_cli_token_set_add(&generated, token_id);
-        if (status != LIS_STATUS_OK) {
-            break;
-        }
-        if (record != NULL) {
-            record->stop_reason = stop_reason;
-        }
-        if (lis_model_config_token_is_eos(&runtime->metadata.config,
-                                          token_id)) {
             break;
         }
     }
-    if (tok != NULL) {
-        putchar('\n');
-        fflush(stdout);
-    } else if (emitted_token) {
-        putchar('\n');
-    }
+    lis_cli_generation_end_output(&generation);
 
-    lis_cli_token_set_destroy(&generated);
+    lis_cli_token_set_destroy(&generation.generated);
     free(logits);
     return status;
 }
@@ -1960,12 +2038,20 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
                                                lis_trace_record *trace_record)
 {
     float *logits = NULL;
-    lis_cli_token_set generated = { 0 };
     const size_t vocab_size = runtime->metadata.config.vocab_size;
     lis_cli_prefill_fn prefill = NULL;
     lis_cli_decode_fn decode = NULL;
-    size_t step;
-    int emitted_token = 0;
+    lis_cli_generation generation = {
+        .config = &runtime->metadata.config,
+        .tok = tok,
+        .policy = policy,
+        .diagnostics_enabled = diagnostics_enabled,
+        .perf = perf,
+        .record = record,
+        .trace_record = trace_record
+    };
+    size_t index;
+    int done = 0;
     uint64_t prompt_tokens_total = 0;
     size_t prompt_idx;
     lis_status status = LIS_STATUS_OK;
@@ -1986,7 +2072,7 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
     if (logits == NULL) {
         return LIS_STATUS_NO_MEMORY;
     }
-    status = lis_cli_token_set_init(&generated, vocab_size);
+    status = lis_cli_token_set_init(&generation.generated, vocab_size);
     if (status != LIS_STATUS_OK) {
         free(logits);
         return status;
@@ -2000,85 +2086,35 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
                      batch->batch_size, logits, vocab_size);
     lis_perf_stage_end(perf, LIS_PERF_STAGE_PREFILL, prompt_tokens_total);
     if (status != LIS_STATUS_OK) {
-        lis_cli_token_set_destroy(&generated);
+        lis_cli_token_set_destroy(&generation.generated);
         free(logits);
         return status;
     }
 
-    for (step = 0; step < generation_limit; ++step) {
-        size_t token_id = 0;
-        int should_stop = 0;
-        lis_cli_generation_stop_reason stop_reason = LIS_CLI_STOP_NONE;
-        lis_cli_selection_diagnostics selection = { 0 };
-        lis_cli_topk_result topk = { 0 };
+    for (index = 0; !done && index < generation_limit; ++index) {
+        lis_cli_generation_step step = {
+            .index = index,
+            .phase = index == 0U ? "first_decode" : "decode"
+        };
         uint64_t decode_start_ns = 0;
         uint64_t decode_elapsed_ns = 0;
-        uint64_t cost_start_ns = lis_perf_cost_start(perf);
 
-        status = lis_cli_select_generation_token(
-            policy, logits, vocab_size, &runtime->metadata.config, tok,
-            &generated, &token_id, &should_stop, &selection);
-        lis_perf_cost_add(perf, LIS_PERF_COST_TOKEN_SELECT, cost_start_ns, 1);
-        if (status != LIS_STATUS_OK) {
-            break;
-        }
-#ifdef LIS_TESTING
-        (void)lis_test_control_apply_selected_token(
-            step, vocab_size, &token_id, &should_stop);
-#endif
-        if (record != NULL) {
-            status = lis_cli_execution_record_append_selected(record, token_id);
-            if (status != LIS_STATUS_OK) {
-                break;
-            }
-        }
-        if (diagnostics_enabled || trace_record != NULL) {
-            cost_start_ns = lis_perf_cost_start(perf);
-            lis_cli_extract_topk_candidates(policy, logits, vocab_size, tok,
-                                            &generated, token_id, &topk);
-            lis_perf_cost_add(perf, LIS_PERF_COST_TOPK_SCAN, cost_start_ns, 1);
-        }
-        if (lis_model_config_token_is_eos(&runtime->metadata.config,
-                                          token_id)) {
-            stop_reason = LIS_CLI_STOP_MODEL_EOS;
-        } else if (should_stop) {
-            stop_reason = LIS_CLI_STOP_STRUCTURAL_CONTROL;
-        } else if (step + 1U == generation_limit) {
-            stop_reason = LIS_CLI_STOP_DECODE_LIMIT;
-        }
-        if (trace_record != NULL) {
-            lis_trace_phase phase = (step == 0) ? LIS_TRACE_PHASE_FIRST_DECODE
-                                                 : LIS_TRACE_PHASE_DECODE;
-            lis_trace_step ts = { 0 };
-
-            lis_cli_build_trace_step(step, phase, token_id, &selection, &topk,
-                                      stop_reason, should_stop, &ts);
-            lis_trace_record_append(trace_record, &ts);
-        }
-        if (should_stop) {
-            if (record != NULL) {
-                record->stop_reason = stop_reason;
-            }
-            if (diagnostics_enabled) {
-                const char *phase = step == 0 ? "first_decode" : "decode";
-
-                lis_cli_emit_generation_diagnostic(step, token_id, tok,
-                                                   stop_reason, &selection,
-                                                   &topk, phase);
-            }
+        status = lis_cli_generation_select(&generation, logits,
+                                           generation_limit, &step);
+        if (status != LIS_STATUS_OK || step.should_stop) {
             break;
         }
         if (perf != NULL && perf->enabled) {
             decode_start_ns = lis_perf_now_ns();
         }
-        status = decode(runtime, model, token_id, logits, vocab_size);
+        status = decode(runtime, model, step.token_id, logits, vocab_size);
         if (perf != NULL && perf->enabled) {
             uint64_t now_ns = lis_perf_now_ns();
 
             decode_elapsed_ns = (now_ns >= decode_start_ns)
                 ? now_ns - decode_start_ns : 0;
-            lis_perf_emit_per_token(perf, stderr, step, decode_elapsed_ns);
-            if (step == 0) {
+            lis_perf_emit_per_token(perf, stderr, index, decode_elapsed_ns);
+            if (index == 0) {
                 lis_perf_stage_accumulate(perf, LIS_PERF_STAGE_FIRST_DECODE,
                                           decode_elapsed_ns, 1);
             } else {
@@ -2087,62 +2123,15 @@ static lis_status lis_cli_emit_decoder_tokens(lis_runtime_context *runtime,
                                           decode_elapsed_ns, 1);
             }
         }
+        status = lis_cli_generation_finish_step(&generation, &step, status,
+                                                &done);
         if (status != LIS_STATUS_OK) {
-            if (diagnostics_enabled) {
-                const char *phase = step == 0 ? "first_decode" : "decode";
-
-                stop_reason = status == LIS_STATUS_LIMIT_EXCEEDED ?
-                    LIS_CLI_STOP_CONTEXT_LIMIT : LIS_CLI_STOP_RUNTIME_ERROR;
-                lis_cli_emit_generation_diagnostic(step, token_id, tok,
-                                                   stop_reason, &selection,
-                                                   &topk, phase);
-            }
-            if (record != NULL) {
-                record->stop_reason = status == LIS_STATUS_LIMIT_EXCEEDED ?
-                    LIS_CLI_STOP_CONTEXT_LIMIT : LIS_CLI_STOP_RUNTIME_ERROR;
-            }
-            break;
-        }
-        if (diagnostics_enabled) {
-            const char *phase = step == 0 ? "first_decode" : "decode";
-
-            lis_cli_emit_generation_diagnostic(step, token_id, tok,
-                                               stop_reason, &selection,
-                                               &topk, phase);
-        }
-        status = lis_cli_emit_token(token_id, tok, &emitted_token);
-        if (status != LIS_STATUS_OK) {
-            if (record != NULL) {
-                record->stop_reason = LIS_CLI_STOP_RUNTIME_ERROR;
-            }
-            break;
-        }
-        if (record != NULL) {
-            status = lis_cli_execution_record_append_emitted(record, token_id);
-            if (status != LIS_STATUS_OK) {
-                break;
-            }
-        }
-        status = lis_cli_token_set_add(&generated, token_id);
-        if (status != LIS_STATUS_OK) {
-            break;
-        }
-        if (record != NULL) {
-            record->stop_reason = stop_reason;
-        }
-        if (lis_model_config_token_is_eos(&runtime->metadata.config,
-                                          token_id)) {
             break;
         }
     }
-    if (tok != NULL) {
-        putchar('\n');
-        fflush(stdout);
-    } else if (emitted_token) {
-        putchar('\n');
-    }
+    lis_cli_generation_end_output(&generation);
 
-    lis_cli_token_set_destroy(&generated);
+    lis_cli_token_set_destroy(&generation.generated);
     free(logits);
     return status;
 }

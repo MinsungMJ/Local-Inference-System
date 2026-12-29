@@ -286,6 +286,10 @@ with the `kv=<dtype>` component of `manifest.runtime.precision_path`.
 - Provide prefill/decode state validation, synchronized position advancement,
   configured context checks, and a minimal greedy logits argmax helper. The
   static batch scheduler still does not own per-sequence EOS/stop policy.
+- Share one implementation of selection, recording, and stopping between the
+  model path and the `lis.validation_logits` path in `srcs/cli/driver.c`
+  (`lis_cli_generation_*`). Each path still computes its own logits, and only
+  the model path records decode timings.
 - Provide Llama prefill/decode APIs that produce logits by executing
   embeddings, RMSNorm, attention, MLP, KV cache updates, and lm_head projection
   for batch 1. The CLI greedy loop stops on configured EOS tokens. For
