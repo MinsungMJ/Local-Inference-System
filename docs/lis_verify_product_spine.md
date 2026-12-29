@@ -120,7 +120,8 @@ the run to Pass 0, the role-specific original report, Pass 1, and localization.
 Only verified reproduction by two runs on the same backend can enter Pass 3A. A
 discovered layer then triggers one fresh bounded recapture generation before
 Pass 3B and Pass 4. If the two backends differ, Pass 3A through Pass 4 are
-`not_applicable` and the report names no layer; see
+`not_applicable` and the report names no layer. If the first generated token
+already differs, only Pass 4 is `not_applicable`. See
 [contract section 6](lis_verify_contract.md#6-stage-state).
 
 The final report is the only customer-result source of truth. `summary.md` and

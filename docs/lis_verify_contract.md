@@ -245,6 +245,10 @@ the two original run reports decide this, not the command: it also applies to
 `runtime` with a scalar and an AVX2 build. Numeric differences between backends
 are checked by the kernel tests and the reference-logits tests instead.
 
+A mismatch in the first generated token is located to a layer but not inside it.
+Prefill selects that token, and intra-layer capture covers decode steps only, so
+Pass 4 is `not_applicable` and the intra-layer interval is null.
+
 ## 7. Attempts and append-only ledger
 
 Every product execution is classified before it starts as

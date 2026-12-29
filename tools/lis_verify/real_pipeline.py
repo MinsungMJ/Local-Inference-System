@@ -800,9 +800,13 @@ def run_real_pipeline(
         if target_layer is None:
             raise RealExecutionError("Pass 3A did not select a bounded target layer")
 
+        # Prefill selects the first token, and intra-layer capture covers decode
+        # steps only, so a first-token mismatch is located to a layer at most.
+        in_decode = discovery_pass3.target_runtime_checkpoint_step != 0
+
         context.start_stage("bounded_recapture")
         authoritative = _new_generation(
-            adapter, setup, intra_layer=target_layer
+            adapter, setup, intra_layer=target_layer if in_decode else None
         )
         if authoritative.pass2.status != Pass2Status.REPRODUCTION_VERIFIED:
             raise RealExecutionError("authoritative recapture did not reproduce Pass 2")
@@ -880,27 +884,34 @@ def run_real_pipeline(
             )
 
         context.start_stage("pass4_intra_layer_localization")
-        pass4 = run_coverage_scoped_intra_layer_localization(
-            discovery_pass3,
-            CanonicalPass3Artifact.from_result(discovery_pass3),
-            authoritative_pass3,
-            CanonicalPass3Artifact.from_result(authoritative_pass3),
-            authoritative_pass2_artifact,
-            discovery_reference_report=reference_reproduction.report,
-            discovery_candidate_report=candidate_reproduction.report,
-            discovery_reference_trace=reference_reproduction.layer_trace,
-            discovery_candidate_trace=candidate_reproduction.layer_trace,
-            authoritative_reference_report=authoritative.reference_reproduction.report,
-            authoritative_candidate_report=authoritative.candidate_reproduction.report,
-            authoritative_reference_trace=authoritative.reference_reproduction.layer_trace,
-            authoritative_candidate_trace=authoritative.candidate_reproduction.layer_trace,
-            discovery_pass2_artifact=discovery_pass2_artifact,
-        )
-        _finish_executed(
-            context,
-            serialize_pass4(pass4),
-            "tier1_bounded_digest",
-        )
+        pass4 = None
+        if in_decode:
+            pass4 = run_coverage_scoped_intra_layer_localization(
+                discovery_pass3,
+                CanonicalPass3Artifact.from_result(discovery_pass3),
+                authoritative_pass3,
+                CanonicalPass3Artifact.from_result(authoritative_pass3),
+                authoritative_pass2_artifact,
+                discovery_reference_report=reference_reproduction.report,
+                discovery_candidate_report=candidate_reproduction.report,
+                discovery_reference_trace=reference_reproduction.layer_trace,
+                discovery_candidate_trace=candidate_reproduction.layer_trace,
+                authoritative_reference_report=authoritative.reference_reproduction.report,
+                authoritative_candidate_report=authoritative.candidate_reproduction.report,
+                authoritative_reference_trace=authoritative.reference_reproduction.layer_trace,
+                authoritative_candidate_trace=authoritative.candidate_reproduction.layer_trace,
+                discovery_pass2_artifact=discovery_pass2_artifact,
+            )
+            _finish_executed(
+                context,
+                serialize_pass4(pass4),
+                "tier1_bounded_digest",
+            )
+        else:
+            context.finish_stage(
+                StageState.NOT_APPLICABLE,
+                reason="Intra-layer capture does not cover the prefill step.",
+            )
         layer_interval = (
             authoritative_pass3.suspect_interval.notation
             if authoritative_pass3.suspect_interval is not None
@@ -908,13 +919,17 @@ def run_real_pipeline(
         )
         intra_interval = (
             pass4.suspect_interval.notation
-            if pass4.suspect_interval is not None
+            if pass4 is not None and pass4.suspect_interval is not None
             else None
         )
         layer_coverage = authoritative_pass3.coverage
-        intra_coverage = pass4.coverage
+        intra_coverage = pass4.coverage if pass4 is not None else None
         coverage = {
-            "scope": "selected_tokens_and_bounded_llama_decode",
+            "scope": (
+                "selected_tokens_and_bounded_llama_decode"
+                if in_decode
+                else "selected_tokens_and_bounded_llama_prefill"
+            ),
             "common_layers": list(
                 dict.fromkeys(item.layer_index for item in layer_coverage.common_captured)
             ) if layer_coverage is not None else [],
@@ -939,7 +954,11 @@ def run_real_pipeline(
             Pass4Status.MISMATCH_BOUNDED_TO_INHERITED_CLOSING_BOUNDARY,
         }
         warning = []
-        if pass4.status not in successful_pass4:
+        if pass4 is None:
+            warning.append(
+                "The first generated token already differs, so the fault was located to a layer interval but not to an operation inside it."
+            )
+        elif pass4.status not in successful_pass4:
             warning.append(
                 "The selected-token regression was proven, but intra-layer localization remained incomplete."
             )
@@ -957,7 +976,11 @@ def run_real_pipeline(
             evidence_ceiling="bounded_suspect_interval",
             next_action={
                 "code": "inspect_bounded_suspect_interval",
-                "summary": "Inspect the reported bounded layer and intra-layer suspect intervals.",
+                "summary": (
+                    "Inspect the reported bounded layer and intra-layer suspect intervals."
+                    if in_decode
+                    else "Inspect the reported bounded layer suspect interval."
+                ),
             },
             warnings=warning,
         )

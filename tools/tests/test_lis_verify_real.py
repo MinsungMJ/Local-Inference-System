@@ -25,7 +25,7 @@ from tools.tests.real_execution_test_support import (
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "srcs" / "libs" / "lis"
-CROSS_BACKEND_NOT_APPLICABLE = json.loads(
+STAGE_CONTRACT = json.loads(
     (
         ROOT
         / "tools"
@@ -33,7 +33,9 @@ CROSS_BACKEND_NOT_APPLICABLE = json.loads(
         / "lis_verify_contract"
         / "stage_state_transitions_v1.json"
     ).read_text(encoding="utf-8")
-)["cross_backend_mismatch_not_applicable"]
+)
+CROSS_BACKEND_NOT_APPLICABLE = STAGE_CONTRACT["cross_backend_mismatch_not_applicable"]
+FIRST_TOKEN_NOT_APPLICABLE = STAGE_CONTRACT["first_token_mismatch_not_applicable"]
 
 
 class TimeoutExecutor:
@@ -508,6 +510,17 @@ class TestRealAdapter(unittest.TestCase):
             ],
             0,
         )
+        self.assertEqual(
+            [
+                stage.name
+                for stage in result.report.stages
+                if stage.state == StageState.NOT_APPLICABLE
+            ],
+            FIRST_TOKEN_NOT_APPLICABLE,
+        )
+        localization = result.report.to_dict()["localization"]
+        self.assertEqual(localization["layer_suspect_interval"], "(0, 4]")
+        self.assertIsNone(localization["intra_layer_suspect_interval"])
 
     def test_binary_change_during_execution_fails_closed(self):
         fake = BinaryTamperExecutor()

@@ -53,6 +53,9 @@
     "pass3b_authoritative_localization",
     "pass4_intra_layer_localization"
   ],
+  "first_token_mismatch_not_applicable": [
+    "pass4_intra_layer_localization"
+  ],
   "attempt_identity": {
     "format": "lisa1:<32 lowercase hex>",
     "entropy_bits": 128,
