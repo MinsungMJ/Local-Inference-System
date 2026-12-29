@@ -101,7 +101,8 @@ Per-kernel accuracy is asserted by `tests/backend/test_cpu_avx.c`:
 - **Absolute tolerance:** ≤ 1e-6 per element.
 - **Shape sweep:** power-of-two sizes `{64, 128, 256, 512, 4096}` for `matvec`, `rms_norm`, `softmax`, `swiglu`, `residual_add`; head dimensions `{64, 128, 256}` × sequence lengths `{1, 16, 128, 512}` for `rope` and attention inner dots.
 - **RMSNorm epsilon:** both kernels are compared with the formula evaluated in double precision, for eps `1e-6`, `1e-5`, and `1.0`, lengths `{1, 7, 8, 9, 1021}`, all three weight dtypes, unaligned weights, and inputs that include zero.
-- **Softmax edge cases:** input ranges `[0, 30]` and `[-30, 30]` to exercise the vectorized `expf` approximation near overflow.
+- **Softmax edge cases:** input ranges `[0, 30]` and `[-30, 30]`, plus scores `88`, `88.5`, `89`, `100`, `1000`, and `1e10` below the maximum, at every index for lengths `{8, 9, 64}`. The vectorized `expf` returns exactly 0 below about `-87.68`, so every output must be finite and match the reference kernel. A NaN score must make every output NaN, as in the reference kernel.
+- **SwiGLU edge cases:** gates of plus and minus the same six magnitudes, for lengths `{8, 9, 64}`. Every output must be finite and match the reference kernel. These checks and the softmax gap checks allow no element outside the tolerance.
 
 ### Rationale for the 1e-4 relative tolerance
 

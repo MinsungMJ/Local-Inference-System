@@ -266,14 +266,21 @@ void lis_rms_norm_avx2(const float *input, const lis_loaded_tensor *weight,
 /*
  * 8-lane expf approximation. Range-reduces x = k*ln(2) + r with r in
  * [-ln(2)/2, ln(2)/2], approximates exp(r) via a degree-5 Taylor series, and
- * reconstructs 2^k by forging the float exponent field. Accuracy is a few ULP
- * over [-88, 88]; saturates at 0/+inf outside that. Sufficient for swiglu /
- * softmax in this inference engine; token parity remains the binding gate.
+ * reconstructs 2^k by forging the float exponent field. The forged field is
+ * valid only for k in [-127, 128], so x is clamped first:
+ * - x below about -87.68 gives k = -127, which forges +0: the result is exactly
+ *   0. min_x must stay above about -88.38, where k = -128 would forge -inf.
+ * - x above about 88.38 gives k = 128, which forges +inf. This is slightly
+ *   early, since exp(x) itself overflows at about 88.72.
+ * Between -87.33 (the smallest normal result) and 88.37 the relative error is
+ * below 4e-6. NaN propagates: min/max return their second operand when either
+ * one is NaN, so x must stay second. Sufficient for swiglu / softmax in this
+ * inference engine; token parity remains the binding gate.
  */
 static __m256 lis_expf_avx2(__m256 x)
 {
     const __m256 max_x = _mm256_set1_ps(88.72283f);
-    const __m256 min_x = _mm256_set1_ps(-88.72283f);
+    const __m256 min_x = _mm256_set1_ps(-88.0f);
     const __m256 log2e = _mm256_set1_ps(1.4426950408889634f);
     const __m256 ln2 = _mm256_set1_ps(0.6931471805599453f);
     const __m256 c1 = _mm256_set1_ps(1.0f);
@@ -290,7 +297,7 @@ static __m256 lis_expf_avx2(__m256 x)
     __m256i bias;
     __m256 pow2k;
 
-    x = _mm256_min_ps(_mm256_max_ps(x, min_x), max_x);
+    x = _mm256_min_ps(max_x, _mm256_max_ps(min_x, x));
     f = _mm256_mul_ps(x, log2e);
     k = _mm256_round_ps(f, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
     r = _mm256_sub_ps(x, _mm256_mul_ps(k, ln2));

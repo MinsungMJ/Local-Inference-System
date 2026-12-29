@@ -542,6 +542,141 @@ cleanup:
     free(buf_avx);
 }
 
+/*
+ * Magnitudes around and beyond the point where exp(-x) leaves the f32 range.
+ * The vectorized expf must return exactly 0 there, not a value forged from an
+ * out-of-range exponent.
+ */
+static const float g_extreme_magnitudes[] = { 88.0f,  88.5f,   89.0f,
+                                              100.0f, 1000.0f, 1.0e10f };
+#define EXTREME_MAGNITUDE_COUNT \
+    (sizeof(g_extreme_magnitudes) / sizeof(g_extreme_magnitudes[0]))
+#define EXTREME_MAX_N 64U
+
+/*
+ * Stricter than compare_with_tolerance: every element must be finite and
+ * within tolerance. One bad lane out of 64 is a failure, and NaN never passes.
+ */
+static void check_extreme_output(const char *label, size_t n, const float *ref,
+                                 const float *avx)
+{
+    size_t i;
+
+    for (i = 0; i < n; ++i) {
+        const float tol = 1.0e-6f + 1.0e-4f * fabsf(ref[i]);
+
+        if (!isfinite(avx[i]) || !(fabsf(ref[i] - avx[i]) <= tol)) {
+            fprintf(stderr, "%s: element %zu ref=%.9g avx=%.9g\n", label, i,
+                    (double)ref[i], (double)avx[i]);
+            ++g_failures;
+            return;
+        }
+    }
+}
+
+/*
+ * Place one score apart from the rest at every index, so each vector lane and
+ * the scalar tail see the gap. With low_is_single, one score is `gap` below
+ * the others; otherwise one score is `gap` above them.
+ */
+static void run_softmax_extreme(size_t n, float gap, int low_is_single)
+{
+    float buf_ref[EXTREME_MAX_N];
+    float buf_avx[EXTREME_MAX_N];
+    char label[96];
+    size_t single;
+
+    for (single = 0; single < n; ++single) {
+        size_t i;
+
+        for (i = 0; i < n; ++i) {
+            const int is_low = (i == single) == (low_is_single != 0);
+
+            buf_ref[i] = is_low ? -gap : 0.0f;
+            buf_avx[i] = buf_ref[i];
+        }
+        lis_softmax_reference(buf_ref, n);
+        lis_softmax_avx2(buf_avx, n);
+
+        snprintf(label, sizeof(label), "softmax extreme n=%zu gap=%g %s=%zu", n,
+                 (double)gap, low_is_single ? "low" : "high", single);
+        check_extreme_output(label, n, buf_ref, buf_avx);
+    }
+}
+
+/* Large gates of both signs share each vector with one ordinary gate. */
+static void run_swiglu_extreme(lis_thread_pool *pool, size_t n, float magnitude)
+{
+    float gate[EXTREME_MAX_N];
+    float up[EXTREME_MAX_N];
+    float out_ref[EXTREME_MAX_N];
+    float out_avx[EXTREME_MAX_N];
+    char label[96];
+    size_t i;
+
+    for (i = 0; i < n; ++i) {
+        gate[i] = i % 2U == 0U ? magnitude : -magnitude;
+        if (i % 8U == 5U) {
+            gate[i] = 0.5f;
+        }
+        up[i] = 0.25f * (float)(1U + i % 5U);
+    }
+    lis_swiglu_reference(gate, up, n, out_ref, pool);
+    lis_swiglu_avx2(gate, up, n, out_avx, pool);
+
+    snprintf(label, sizeof(label), "swiglu extreme n=%zu gate=+/-%g", n,
+             (double)magnitude);
+    check_extreme_output(label, n, out_ref, out_avx);
+}
+
+/*
+ * A NaN score must reach every output, as in the reference kernel. The range
+ * clamp in the vectorized expf must not turn it into probability 0.
+ */
+static void run_softmax_nan(size_t n)
+{
+    size_t nan_index;
+
+    for (nan_index = 0; nan_index < n; ++nan_index) {
+        float values[EXTREME_MAX_N];
+        size_t i;
+
+        for (i = 0; i < n; ++i) {
+            values[i] = (float)(i % 3U);
+        }
+        values[nan_index] = NAN;
+        lis_softmax_avx2(values, n);
+
+        for (i = 0; i < n; ++i) {
+            if (!isnan(values[i])) {
+                fprintf(stderr,
+                        "softmax nan n=%zu: NaN at %zu hidden, output %zu is "
+                        "%.9g\n",
+                        n, nan_index, i, (double)values[i]);
+                ++g_failures;
+                return;
+            }
+        }
+    }
+}
+
+static void test_extreme_exp_inputs(lis_thread_pool *pool)
+{
+    const size_t lengths[] = { 8U, 9U, EXTREME_MAX_N };
+    size_t s;
+
+    for (s = 0; s < sizeof(lengths) / sizeof(lengths[0]); ++s) {
+        size_t m;
+
+        for (m = 0; m < EXTREME_MAGNITUDE_COUNT; ++m) {
+            run_softmax_extreme(lengths[s], g_extreme_magnitudes[m], 1);
+            run_softmax_extreme(lengths[s], g_extreme_magnitudes[m], 0);
+            run_swiglu_extreme(pool, lengths[s], g_extreme_magnitudes[m]);
+        }
+        run_softmax_nan(lengths[s]);
+    }
+}
+
 static void run_rope_pair(lis_thread_pool *pool, size_t head_count,
                           size_t head_dim, size_t position, float rope_theta)
 {
@@ -754,6 +889,7 @@ int main(void)
     if (features->f16c) {
         test_unaligned_weight(pool, LIS_DTYPE_F16);
     }
+    test_extreme_exp_inputs(pool);
 
     {
         size_t s;
