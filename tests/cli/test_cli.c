@@ -6,11 +6,14 @@
 #include "lis/status.h"
 #include "lis/tokenizer.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -4979,6 +4982,7 @@ static void test_cli_kv_cache_flag_absent_from_help(void)
 #include "test_cli_intra_layer.c"
 #include "test_cli_pass4_integration.c"
 #include "test_cli_selection_policy.c"
+#include "test_cli_artifact_files.c"
 
 int main(void)
 {
@@ -5087,6 +5091,8 @@ int main(void)
     test_cli_layer_trace_json_precision_path();
     test_cli_layer_trace_json_attn_scale_exclusion();
     test_cli_layer1_fp32_k_history();
+    test_cli_random_source_policy();
+    test_cli_artifact_file_policy();
 
     /* LIS Inspect compatibility protection */
     test_cli_artifact_compat_run_report_legacy_surface();
