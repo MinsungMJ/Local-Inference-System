@@ -18,7 +18,7 @@ from . import pass3_test_support
 
 
 TARGET_LAYER = 8
-TARGET_STEP = 18
+TARGET_STEP = 17
 MISMATCH_DIGEST = "sha256:" + "f" * 64
 
 

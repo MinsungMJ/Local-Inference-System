@@ -310,8 +310,8 @@
   "checkpoint_step_mapping": {
     "prefill_runtime_checkpoint_step": 0,
     "decode_generated_token_step_base": 0,
-    "decode_runtime_checkpoint_step_formula": "generated_token_step + 1",
-    "pass1_mismatch_index_to_runtime_checkpoint_step": "N + 1",
+    "decode_runtime_checkpoint_step_formula": "generated_token_step",
+    "pass1_mismatch_index_to_runtime_checkpoint_step": "N",
     "decode_report_fields_required": [
       "generated_token_step",
       "runtime_checkpoint_step"
@@ -319,18 +319,18 @@
     "examples": [
       {
         "phase": "prefill",
-        "generated_token_step": null,
+        "generated_token_step": 0,
         "runtime_checkpoint_step": 0
       },
       {
         "phase": "decode",
-        "generated_token_step": 0,
+        "generated_token_step": 1,
         "runtime_checkpoint_step": 1
       },
       {
         "phase": "decode",
         "generated_token_step": 17,
-        "runtime_checkpoint_step": 18
+        "runtime_checkpoint_step": 17
       }
     ]
   },
@@ -1340,7 +1340,7 @@
     },
     "step_mapping": {
       "generated_token_step_base": 0,
-      "runtime_checkpoint_step_formula": "generated_token_step + 1",
+      "runtime_checkpoint_step_formula": "generated_token_step",
       "equal_arrays_generated_token_step": null,
       "equal_arrays_runtime_checkpoint_step": null
     },
@@ -1494,7 +1494,7 @@
       "prefix_start_generated_step": 0
     },
     "checkpoint_step_evidence": {
-      "runtime_checkpoint_step_formula": "generated_token_step + 1",
+      "runtime_checkpoint_step_formula": "generated_token_step",
       "default": "computed_from_pass1_step_mapping",
       "optional_trace": "corroborated_by_trace_artifact",
       "computed_implies_materialized_checkpoint": false,

@@ -1144,7 +1144,7 @@ static lis_status lis_cli_load_forced_prefix_binding(
     if (out->prefix_start_generated_step != 0U ||
         out->prefix_end_generated_step_exclusive != out->token_count ||
         out->target_generated_token_step != out->token_count ||
-        out->runtime_checkpoint_step != out->token_count + 1U ||
+        out->runtime_checkpoint_step != out->token_count ||
         out->prompt_token_count > SIZE_MAX - out->token_count ||
         out->context_position != out->prompt_token_count + out->token_count) {
         status = LIS_STATUS_FORMAT;

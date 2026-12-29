@@ -16,7 +16,7 @@
     "reduction_order_backend_defined": true
   },
   "prompt_token_ids": [1, 2, 3],
-  "runtime_checkpoint_step": 18,
+  "runtime_checkpoint_step": 17,
   "target_layer": 8,
   "layer_indices": [0, 4, 8, 12],
   "total_layer_count": 13,

@@ -54,7 +54,7 @@
   },
   "token_localization": {
     "generated_token_step": 65,
-    "runtime_checkpoint_step": 66,
+    "runtime_checkpoint_step": 65,
     "reference_selected_token_id": 65,
     "candidate_selected_token_id": 999,
     "matched_generated_prefix_length": 65,

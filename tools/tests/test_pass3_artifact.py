@@ -129,11 +129,11 @@ class TestExistingIdentityStability(unittest.TestCase):
         paths = (
             (
                 ROOT / "tools/test_fixtures/token_localization/golden/token_localization_mismatch_n.json",
-                "sha256:70c3e1cee5232e09eb16ca7ee53017972b30a93ece51211c2aad95b33770c2fd",
+                "sha256:9127c94e7623bf08a7cc0ae9a272e8f3c82aa8769a7038191fab70cc13ca18a1",
             ),
             (
                 ROOT / "tools/test_fixtures/prefix_policy_reproduction/golden/prefix_policy_reproduction_verified.json",
-                "sha256:7ba2d3f4bdf5b30ab55522765431e89d4b0ed649737b2c0d8c6e09ee2acbd11b",
+                "sha256:36d30ad58bfb5ffb812c5fcf70f13f65658bf872a539395681459cd282a30365",
             ),
         )
         for path, expected in paths:

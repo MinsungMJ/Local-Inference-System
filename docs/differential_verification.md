@@ -201,11 +201,13 @@ Generated token indexing and runtime checkpoint indexing are distinct.
 
 Rules:
 
-- prefill `runtime_checkpoint_step = 0`,
+- prefill `runtime_checkpoint_step = 0`, and its logits select generated token
+  0,
 - `generated_token_step` is zero-based for decode/generated token arrays,
-- decode `runtime_checkpoint_step = generated_token_step + 1`,
-- Pass-1 first mismatching generated token index `N` maps to decode
-  `runtime_checkpoint_step = N + 1`,
+- decode `runtime_checkpoint_step = generated_token_step`: decode step `N` reads
+  generated token `N - 1` and its logits select generated token `N`,
+- Pass-1 first mismatching generated token index `N` maps to
+  `runtime_checkpoint_step = N`, which is the prefill step when `N` is 0,
 - reports for decode checkpoint comparison must carry both fields,
 - checkpoint identity must distinguish `generated_token_step` from
   `runtime_checkpoint_step`,
@@ -215,13 +217,15 @@ Examples:
 
 | Phase | generated_token_step | runtime_checkpoint_step |
 |---|---:|---:|
-| prefill | null | 0 |
-| decode | 0 | 1 |
-| decode | 17 | 18 |
+| prefill | 0 | 0 |
+| decode | 1 | 1 |
+| decode | 17 | 17 |
 
 Pass-2 prefix verification for a target generated token `N` verifies generated
 prefix `[0..N-1]`, prior generated-token count `N`, context/position alignment,
-and checkpoint capture at runtime checkpoint step `N + 1`.
+and checkpoint capture at runtime checkpoint step `N`. A capture at step `N + 1`
+would come too late: a run that stops at token `N` never executes that step, and
+in a longer run the two sides have already read different tokens.
 
 ## 7. Checkpoint Identity
 
@@ -302,7 +306,7 @@ Comparison order:
 2. prompt token identity,
 3. Pass-2 prefix reproduction,
 4. prefill checkpoint evidence when relevant,
-5. decode checkpoint evidence at `runtime_checkpoint_step = N + 1`,
+5. decode checkpoint evidence at `runtime_checkpoint_step = N`,
 6. final norm and logits for the target generated token,
 7. selected token for the target generated token,
 8. stop ordinary comparison after the first mismatching generated token.
@@ -919,9 +923,9 @@ canonicalization.
 
 Pass 1 localizes either an exact token-ID mismatch or the boundary where one
 exact sequence is a strict prefix of the other. Generated-token steps are
-zero-based and decode runtime checkpoint steps use
-`runtime_checkpoint_step = generated_token_step + 1`. Prompt tokens are never
-part of this index.
+zero-based and runtime checkpoint steps use
+`runtime_checkpoint_step = generated_token_step`. Prompt tokens are never part of
+this index.
 
 Digest-only selected-token evidence cannot produce a concrete mismatch step or
 Pass 2 reproduction prefix. The default serialized prefix cap is 64 token IDs;
@@ -998,7 +1002,7 @@ Markdown/fixture consistency checks.
   },
   "step_mapping": {
     "generated_token_step_base": 0,
-    "runtime_checkpoint_step_formula": "generated_token_step + 1",
+    "runtime_checkpoint_step_formula": "generated_token_step",
     "equal_arrays_generated_token_step": null,
     "equal_arrays_runtime_checkpoint_step": null
   },
@@ -1080,7 +1084,7 @@ tokens, binary identity, prompt count, batch size, thread count, runtime
 metadata, or model/config/input identity.
 
 The pass verifies the exact shared generated prefix `[0..N-1]`, binary/build
-continuity, `runtime_checkpoint_step = generated_token_step + 1`, and derived
+continuity, `runtime_checkpoint_step = generated_token_step`, and derived
 context/batch/sequence alignment. A thread count greater than one is recorded
 as `thread_count_gt_1_determinism_caveat` but is not a local Pass 2 blocker.
 
@@ -1191,7 +1195,7 @@ The block below is byte-for-value identical to the
     "prefix_start_generated_step": 0
   },
   "checkpoint_step_evidence": {
-    "runtime_checkpoint_step_formula": "generated_token_step + 1",
+    "runtime_checkpoint_step_formula": "generated_token_step",
     "default": "computed_from_pass1_step_mapping",
     "optional_trace": "corroborated_by_trace_artifact",
     "computed_implies_materialized_checkpoint": false,

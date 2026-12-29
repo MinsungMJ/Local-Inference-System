@@ -632,8 +632,8 @@ def validate_forced_prefix_metadata(raw: Any) -> None:
     context_position = _require_int(value["context_position"], "context_position")
     if start != 0 or end != count or target != count:
         raise ValueError("forced prefix generated-step range is incoherent")
-    if runtime_step != target + 1:
-        raise ValueError("decode runtime checkpoint step must be N + 1")
+    if runtime_step != target:
+        raise ValueError("runtime checkpoint step must equal the target step N")
     if context_position != prompt_count + count:
         raise ValueError("forced prefix context position is incoherent")
     if value["selection_policy"] not in {

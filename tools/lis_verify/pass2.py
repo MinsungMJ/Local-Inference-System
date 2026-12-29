@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Optional, Sequence
 
+from .pass1 import runtime_checkpoint_step_for_generated
 from .pass1_artifact import serialize as serialize_pass1
 from .pass1_inputs import (
     CanonicalRunReport,
@@ -100,7 +101,7 @@ def _target(pass1: Pass1Result) -> TargetCheckpoint:
     if localization is None:
         return TargetCheckpoint(None, None, None)
     expected = (
-        localization.generated_token_step + 1
+        runtime_checkpoint_step_for_generated(localization.generated_token_step)
         if localization.generated_token_step is not None
         else None
     )
@@ -875,7 +876,7 @@ def run_prefix_policy_reproduction(
     assert localization is not None
     generated_step = localization.generated_token_step
     assert generated_step is not None
-    expected_checkpoint = generated_step + 1
+    expected_checkpoint = runtime_checkpoint_step_for_generated(generated_step)
     checkpoint_verified = bool(
         localization.runtime_checkpoint_step == expected_checkpoint
         and localization.matched_generated_prefix_length == generated_step

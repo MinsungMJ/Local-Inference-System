@@ -233,7 +233,7 @@ class TestLocalizationAlgorithm(unittest.TestCase):
     def test_mismatch_at_zero(self):
         result = locate_first_selected_token_mismatch((1, 2), (9, 2))
         self.assertEqual(result.generated_token_step, 0)
-        self.assertEqual(result.runtime_checkpoint_step, 1)
+        self.assertEqual(result.runtime_checkpoint_step, 0)
         self.assertEqual(result.mismatch_kind, MismatchKind.TOKEN_ID_MISMATCH)
 
     def test_mismatch_at_n(self):
@@ -241,7 +241,7 @@ class TestLocalizationAlgorithm(unittest.TestCase):
             (1, 2, 3, 4), (1, 2, 3, 9)
         )
         self.assertEqual(result.generated_token_step, 3)
-        self.assertEqual(result.runtime_checkpoint_step, 4)
+        self.assertEqual(result.runtime_checkpoint_step, 3)
         self.assertEqual(result.matched_generated_prefix_length, 3)
 
     def test_strict_prefix_boundary(self):
@@ -249,7 +249,7 @@ class TestLocalizationAlgorithm(unittest.TestCase):
             (1, 2, 3, 4), (1, 2, 3)
         )
         self.assertEqual(result.generated_token_step, 3)
-        self.assertEqual(result.runtime_checkpoint_step, 4)
+        self.assertEqual(result.runtime_checkpoint_step, 3)
         self.assertEqual(result.reference_selected_token_id, 4)
         self.assertIsNone(result.candidate_selected_token_id)
         self.assertEqual(
@@ -258,8 +258,8 @@ class TestLocalizationAlgorithm(unittest.TestCase):
         )
 
     def test_checkpoint_step_examples(self):
-        self.assertEqual(runtime_checkpoint_step_for_generated(0), 1)
-        self.assertEqual(runtime_checkpoint_step_for_generated(17), 18)
+        self.assertEqual(runtime_checkpoint_step_for_generated(0), 0)
+        self.assertEqual(runtime_checkpoint_step_for_generated(17), 17)
 
 
 class TestPass1Behavior(unittest.TestCase):
@@ -318,7 +318,7 @@ class TestPass1Behavior(unittest.TestCase):
             self.reference, load("run_candidate_mismatch_n.json")
         )
         self.assertEqual(result.localization.generated_token_step, 3)
-        self.assertEqual(result.localization.runtime_checkpoint_step, 4)
+        self.assertEqual(result.localization.runtime_checkpoint_step, 3)
         self.assertEqual(
             result.prefix_for_reproduction.exact_token_ids,
             (101, 202, 303),

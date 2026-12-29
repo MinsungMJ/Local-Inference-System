@@ -33,7 +33,7 @@ def _base_report(name: str, artifact_set_id: str) -> CanonicalRunReport:
     )
     runtime.update(
         layer_checkpoints_enabled=True,
-        layer_checkpoint_step=18,
+        layer_checkpoint_step=17,
         diagnostics_enabled=False,
         perf_enabled=False,
         perf_per_token_enabled=False,
@@ -79,7 +79,7 @@ def trace_object(
     entries = []
     for ordinal, layer in enumerate(layers):
         coordinate = {
-            "runtime_checkpoint_step": 18,
+            "runtime_checkpoint_step": 17,
             "layer_index": layer,
             "tensor_role": "layer_output",
             "batch_index": 0,
@@ -103,7 +103,7 @@ def trace_object(
         )
         entries.append(
             {
-                "step": 18,
+                "step": 17,
                 **copy.deepcopy(coordinate),
                 "phase": "decode",
                 "name": f"layer.{layer}.output",
@@ -141,7 +141,7 @@ def trace_object(
         "checkpoint_layout": {
             "layout_name": "llama_layer_output_summary",
             "layout_version": 1,
-            "runtime_checkpoint_step": 18,
+            "runtime_checkpoint_step": 17,
             "tensor_role": "layer_output",
             "stage_order": 0,
             "ordering_semantics": "runtime_step_layer_stage_ordinal",

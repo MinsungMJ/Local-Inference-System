@@ -2,15 +2,15 @@
   "schema": "lis.execution_artifact/v1",
   "kind": "layer_localization",
   "contract_version": "differential_verification_contract_v1",
-  "pass2_artifact_sha256": "sha256:201e54751b4330b9e992afa046d1f57c97f939d47d6d95a757e189d475cb250c",
+  "pass2_artifact_sha256": "sha256:31e187695045ebf75ccce9630a2e438475671c715bb74da9264ade1a24c25d4b",
   "pass2_object_artifact_coherence_verified": true,
   "pass2_evidence": {
     "reproduction_evidence_tier": "original_pair_boundary_consistent",
     "generated_token_step": 17,
-    "runtime_checkpoint_step": 18,
-    "localization_ref_sha256": "sha256:db61d0c36d95e35f1023d7b4d1b9ae87299938e7810f8185191f56a5ec8c1796",
-    "reference_original_run_report_sha256": "sha256:18d09a3d361525f96297df61590ce5533f78bc904701b5bb60e7ee2fed3e2bb0",
-    "candidate_original_run_report_sha256": "sha256:ecdf8a6802796b4479dad6afd38428c9ba7ad4eaf56c19dc9d96279444558947",
+    "runtime_checkpoint_step": 17,
+    "localization_ref_sha256": "sha256:739a62c040133e164197bd34a6e735ce071966163c615e3c8dd5070d0d5c3501",
+    "reference_original_run_report_sha256": "sha256:4ff07c697ada4b45d30da3c6b73e051ed630eafef2c6fce92a6fe8858596d062",
+    "candidate_original_run_report_sha256": "sha256:2d7530a6f68d2fa788e7dc3949953e94c28d5b76eba566058e5bf346fca06e82",
     "reference_reproduction_sha256": null,
     "candidate_reproduction_sha256": null,
     "checkpoint_step_evidence": "computed_from_pass1_step_mapping",
@@ -20,27 +20,27 @@
   "source_binding": {
     "reference": {
       "role": "reference_original",
-      "run_report_sha256": "sha256:18d09a3d361525f96297df61590ce5533f78bc904701b5bb60e7ee2fed3e2bb0",
-      "layer_trace_sha256": "sha256:e2c73873adf771a48d7be61904ec975da2384e8347e6b25bb15f7abd6b1e561b",
+      "run_report_sha256": "sha256:4ff07c697ada4b45d30da3c6b73e051ed630eafef2c6fce92a6fe8858596d062",
+      "layer_trace_sha256": "sha256:92a17959611ec5afd05794b687984cd21e102d963c90090e5e02df18cba0f482",
       "artifact_set_id": "aset1:11111111111111111111111111111111",
-      "semantic_manifest_sha256": "sha256:09acba4b4bdc00ebb087914a0b4fe6575f9f7b4bdc0c530a8b7c2b45745f4a6a"
+      "semantic_manifest_sha256": "sha256:6e6d3807c39a10edc76cd50ba64a7dab540cda136ccfcffb1ead979fbf7e8131"
     },
     "candidate": {
       "role": "candidate_original",
-      "run_report_sha256": "sha256:ecdf8a6802796b4479dad6afd38428c9ba7ad4eaf56c19dc9d96279444558947",
-      "layer_trace_sha256": "sha256:6637b526b8f3555fdf560e966875e1fbdd7b592d26e53e6ff146a41b6bb3bab7",
+      "run_report_sha256": "sha256:2d7530a6f68d2fa788e7dc3949953e94c28d5b76eba566058e5bf346fca06e82",
+      "layer_trace_sha256": "sha256:afd7f1ed17d67a20c98277a1491c056094bd72747650d35ae61b5821aff3e5dc",
       "artifact_set_id": "aset1:22222222222222222222222222222222",
-      "semantic_manifest_sha256": "sha256:6db8d224530df707fa7393567d53170f3c2c0d56637c77ee0cdd70dd0cd11348"
+      "semantic_manifest_sha256": "sha256:ab199c112a5e9fb3f0229f4a2ae6b93f4696ec385c63e21af1bd8b7d93158a89"
     }
   },
   "checkpoint_artifact_binding_verified": true,
   "target": {
-    "runtime_checkpoint_step": 18
+    "runtime_checkpoint_step": 17
   },
   "coverage": {
     "reference_requested": [
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 0,
         "tensor_role": "layer_output",
         "batch_index": 0,
@@ -51,7 +51,7 @@
     ],
     "reference_captured": [
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 0,
         "tensor_role": "layer_output",
         "batch_index": 0,
@@ -62,7 +62,7 @@
     ],
     "candidate_requested": [
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 0,
         "tensor_role": "layer_output",
         "batch_index": 0,
@@ -73,7 +73,7 @@
     ],
     "candidate_captured": [
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 0,
         "tensor_role": "layer_output",
         "batch_index": 0,
@@ -84,7 +84,7 @@
     ],
     "common_captured": [
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 0,
         "tensor_role": "layer_output",
         "batch_index": 0,
@@ -97,7 +97,7 @@
     "candidate_only": [],
     "common_comparable": [
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 0,
         "tensor_role": "layer_output",
         "batch_index": 0,
@@ -113,7 +113,7 @@
     "items": [
       {
         "coordinate": {
-          "runtime_checkpoint_step": 18,
+          "runtime_checkpoint_step": 17,
           "layer_index": 0,
           "tensor_role": "layer_output",
           "batch_index": 0,
@@ -147,7 +147,7 @@
     "last_observed_equivalent_coordinate": null,
     "last_observed_equivalent_layer": null,
     "first_observed_mismatch_coordinate": {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "layer_index": 0,
       "tensor_role": "layer_output",
       "batch_index": 0,
@@ -161,7 +161,7 @@
       "start_boundary": "runtime_entry",
       "last_observed_equivalent_coordinate": null,
       "first_observed_mismatch_coordinate": {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 0,
         "tensor_role": "layer_output",
         "batch_index": 0,

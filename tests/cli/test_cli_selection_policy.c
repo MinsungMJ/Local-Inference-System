@@ -357,7 +357,7 @@ static void test_cli_selection_policy_forced_prefix(void)
         snprintf(name, sizeof(name), "policy forced prefix %zu", index);
         remove(report);
         expect_int(name,
-                   write_forced_binding_variant(binding, 1, 2U, 2U, 3U, 3U,
+                   write_forced_binding_variant(binding, 1, 2U, 2U, 2U, 3U,
                                                 cases[index].binding_sha, 1,
                                                 ""), 1);
         policy_append(argv, &argc, "--model", POLICY_BASE "_llama");

@@ -1128,7 +1128,7 @@ def _validate_pass3_representation(
             or isinstance(evidence_step, bool)
             or not isinstance(evidence_step, int)
             or evidence_step < 1
-            or evidence_step != generated_step + 1
+            or evidence_step != generated_step
             or evidence_step != target_step
         ):
             _block(
@@ -1313,7 +1313,7 @@ def _pass2_binding(
         or isinstance(runtime_step, bool)
         or not isinstance(runtime_step, int)
         or runtime_step < 0
-        or runtime_step != generated + 1
+        or runtime_step != generated
         or parent_target.get("runtime_checkpoint_step") != runtime_step
         or parent_evidence.get("runtime_checkpoint_step") != runtime_step
         or parent_evidence.get("generated_token_step") != generated

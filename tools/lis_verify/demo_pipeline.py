@@ -74,7 +74,7 @@ def _report(
     runtime.update(
         precision_path="f32_accum;weights=bf16;kv=bf16",
         layer_checkpoints_enabled=True,
-        layer_checkpoint_step=18,
+        layer_checkpoint_step=17,
         diagnostics_enabled=False,
         perf_enabled=False,
         perf_per_token_enabled=False,

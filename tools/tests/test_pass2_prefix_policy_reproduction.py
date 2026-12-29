@@ -589,7 +589,7 @@ class TestCheckpointAndContextGates(unittest.TestCase):
             pass1, reference, candidate
         )
         checkpoint = result.checkpoint_step_reproduction
-        self.assertEqual(checkpoint.expected_runtime_checkpoint_step, 18)
+        self.assertEqual(checkpoint.expected_runtime_checkpoint_step, 17)
         self.assertEqual(checkpoint.evidence, COMPUTED_STEP_EVIDENCE)
         self.assertFalse(
             checkpoint.materialized_checkpoint_artifact_verified

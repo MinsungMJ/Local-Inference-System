@@ -3310,63 +3310,70 @@ static void test_forced_prefix_binding_adversarial_inputs(void)
     remove(target_path);
     remove(link_path);
     expect_int("write missing-field binding",
-               write_forced_binding_variant(binding_path, 1, 2U, 2U, 3U,
+               write_forced_binding_variant(binding_path, 1, 2U, 2U, 2U,
                                             3U, policy_sha, 0, ""), 1);
     expect_forced_binding_rejected("forced binding missing field",
                                    binding_path);
 
     expect_int("write extra-field binding",
                write_forced_binding_variant(
-                   binding_path, 1, 2U, 2U, 3U, 3U, policy_sha, 1,
+                   binding_path, 1, 2U, 2U, 2U, 3U, policy_sha, 1,
                    ",\"unexpected\":0"), 1);
     expect_forced_binding_rejected("forced binding extra field",
                                    binding_path);
 
     expect_int("write duplicate-field binding",
                write_forced_binding_variant(
-                   binding_path, 1, 2U, 2U, 3U, 3U, policy_sha, 0,
+                   binding_path, 1, 2U, 2U, 2U, 3U, policy_sha, 0,
                    ",\"mode\":\"injected_selected_token_prefix_v1\""), 1);
     expect_forced_binding_rejected("forced binding duplicate field",
                                    binding_path);
 
     expect_int("write wrong-policy binding",
-               write_forced_binding_variant(binding_path, 1, 2U, 2U, 3U,
+               write_forced_binding_variant(binding_path, 1, 2U, 2U, 2U,
                                             3U, wrong_policy_sha, 1, ""), 1);
     expect_forced_binding_rejected("forced binding wrong policy SHA",
                                    binding_path);
 
     expect_int("write wrong-step binding",
-               write_forced_binding_variant(binding_path, 1, 2U, 3U, 3U,
+               write_forced_binding_variant(binding_path, 1, 2U, 3U, 2U,
                                             3U, policy_sha, 1, ""), 1);
     expect_forced_binding_rejected("forced binding wrong target step",
                                    binding_path);
 
-    expect_int("write wrong-context binding",
+    /* The step after the target: decode step N selects token N, not N + 1. */
+    expect_int("write wrong-checkpoint binding",
                write_forced_binding_variant(binding_path, 1, 2U, 2U, 3U,
+                                            3U, policy_sha, 1, ""), 1);
+    expect_forced_binding_rejected("forced binding wrong checkpoint step",
+                                   binding_path);
+
+    expect_int("write wrong-context binding",
+               write_forced_binding_variant(binding_path, 1, 2U, 2U, 2U,
                                             4U, policy_sha, 1, ""), 1);
     expect_forced_binding_rejected("forced binding wrong context",
                                    binding_path);
 
     expect_int("write count-65 binding",
-               write_forced_binding_variant(binding_path, 1, 65U, 65U, 66U,
+               write_forced_binding_variant(binding_path, 1, 65U, 65U, 65U,
                                             66U, policy_sha, 1, ""), 1);
     expect_forced_binding_rejected("forced binding count 65",
                                    binding_path);
 
     expect_int("write false-applied binding",
-               write_forced_binding_variant(binding_path, 0, 2U, 2U, 3U,
+               write_forced_binding_variant(binding_path, 0, 2U, 2U, 2U,
                                             3U, policy_sha, 1, ""), 1);
     expect_forced_binding_rejected("forced binding applied false",
                                    binding_path);
 
     expect_int("write symlink target binding",
-               write_forced_binding_variant(target_path, 1, 2U, 2U, 3U,
+               write_forced_binding_variant(target_path, 1, 2U, 2U, 2U,
                                             3U, policy_sha, 1, ""), 1);
     expect_int("create binding symlink", symlink(target_path, link_path), 0);
     expect_forced_binding_rejected("forced binding symlink", link_path);
 
     expect_int("write signed-prefix binding",
-               write_forced_binding_variant(binding_path, 1, 2U, 2U, 3U,
+               write_forced_binding_variant(binding_path, 1, 2U, 2U, 2U,
                                             3U, policy_sha, 1, ""), 1);
     remove(stdout_path);
     remove(stderr_path);
@@ -3467,7 +3474,7 @@ static void test_forced_prefix_diagnostics_llama_path(void)
         "\"prefix_start_generated_step\":0,"
         "\"prefix_end_generated_step_exclusive\":2,"
         "\"target_generated_token_step\":2,"
-        "\"runtime_checkpoint_step\":3,"
+        "\"runtime_checkpoint_step\":2,"
         "\"prompt_token_count\":1,\"context_position\":3,"
         "\"selection_policy\":\"lis_policy_modified_greedy_v1\","
         "\"selection_policy_sha256\":\"sha256:63f64c98586bc3cf31bbcccda5f6f354faba9ba47675780e77608309f7c912d0\","
@@ -3482,7 +3489,7 @@ static void test_forced_prefix_diagnostics_llama_path(void)
         "\"prefix_start_generated_step\":0,"
         "\"prefix_end_generated_step_exclusive\":2,"
         "\"target_generated_token_step\":2,"
-        "\"runtime_checkpoint_step\":3,"
+        "\"runtime_checkpoint_step\":2,"
         "\"prompt_token_count\":1,\"context_position\":3,"
         "\"selection_policy\":\"lis_policy_modified_greedy_v1\","
         "\"selection_policy_sha256\":\"sha256:63f64c98586bc3cf31bbcccda5f6f354faba9ba47675780e77608309f7c912d0\","

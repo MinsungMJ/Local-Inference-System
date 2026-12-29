@@ -232,7 +232,7 @@ static int p4_12_run_generation(p4_12_case_fixture *fixture,
                       &fixture->runs[offset], intra_layer_capture) != 0) {
         return 1;
     }
-    if (lis_cli_test_override_selected_token(0U, 1U) != LIS_STATUS_OK ||
+    if (lis_cli_test_override_selected_token(1U, 1U) != LIS_STATUS_OK ||
         p4_12_run_cli(fixture, fixture->same_tokens,
                       &fixture->runs[offset + 1U],
                       intra_layer_capture) != 0) {

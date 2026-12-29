@@ -96,7 +96,7 @@ class TestTokenLocalizationInvariants(TokenLocalizationContractTestCase):
         self.assertEqual(mapping["generated_token_step_base"], 0)
         self.assertEqual(
             mapping["runtime_checkpoint_step_formula"],
-            "generated_token_step + 1",
+            "generated_token_step",
         )
         self.assertIsNone(mapping["equal_arrays_generated_token_step"])
         self.assertIsNone(mapping["equal_arrays_runtime_checkpoint_step"])

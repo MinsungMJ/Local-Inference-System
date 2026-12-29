@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .pass1 import runtime_checkpoint_step_for_generated
 from .pass1_inputs import CanonicalRunReport
 from .pass2_model import (
     Pass2Result,
@@ -104,7 +105,7 @@ def _typed_pass2_ready(pass2: Pass2Result) -> Optional[Pass3ReasonCode]:
         and isinstance(target.generated_token_step, int)
         and not isinstance(target.generated_token_step, bool)
         and target.expected_runtime_checkpoint_step
-        == target.generated_token_step + 1
+        == runtime_checkpoint_step_for_generated(target.generated_token_step)
         and checkpoint.expected_runtime_checkpoint_step
         == target.expected_runtime_checkpoint_step
         and checkpoint.generated_token_step == target.generated_token_step

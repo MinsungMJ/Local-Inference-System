@@ -240,7 +240,7 @@ static int lis_artifact_forced_prefix_is_valid(
         forced->prefix_start_generated_step != 0U ||
         forced->prefix_end_generated_step_exclusive != forced->token_count ||
         forced->target_generated_token_step != forced->token_count ||
-        forced->runtime_checkpoint_step != forced->token_count + 1U ||
+        forced->runtime_checkpoint_step != forced->token_count ||
         forced->prompt_token_count > SIZE_MAX - forced->token_count ||
         forced->context_position !=
             forced->prompt_token_count + forced->token_count) {

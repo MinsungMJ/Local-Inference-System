@@ -50,7 +50,7 @@ class TestForcedPrefixContract(unittest.TestCase):
     def test_valid_nonempty_prefix_is_source_bound(self):
         validate_forced_prefix_metadata(self.example)
         self.assertEqual(self.example["target_generated_token_step"], 2)
-        self.assertEqual(self.example["runtime_checkpoint_step"], 3)
+        self.assertEqual(self.example["runtime_checkpoint_step"], 2)
         self.assertEqual(self.example["context_position"], 6)
         self.assertEqual(
             self.example["selection_policy"], "lis_policy_modified_greedy_v1"
@@ -93,7 +93,7 @@ class TestForcedPrefixContract(unittest.TestCase):
                 token_count=count,
                 prefix_end_generated_step_exclusive=count,
                 target_generated_token_step=count,
-                runtime_checkpoint_step=count + 1,
+                runtime_checkpoint_step=count,
                 context_position=4 + count,
             )
         )
@@ -110,8 +110,8 @@ class TestForcedPrefixContract(unittest.TestCase):
         self.assert_rejected(self.changed(prefix_end_generated_step_exclusive=1))
         self.assert_rejected(self.changed(target_generated_token_step=1))
 
-    def test_runtime_step_must_equal_generated_step_plus_one(self):
-        self.assert_rejected(self.changed(runtime_checkpoint_step=2))
+    def test_runtime_step_must_equal_generated_step(self):
+        self.assert_rejected(self.changed(runtime_checkpoint_step=3))
 
     def test_context_position_must_include_prompt_and_prefix(self):
         self.assert_rejected(self.changed(context_position=5))

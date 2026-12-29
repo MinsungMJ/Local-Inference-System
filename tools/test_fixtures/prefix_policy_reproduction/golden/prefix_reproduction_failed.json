@@ -8,7 +8,7 @@
   "pass1_status": "first_mismatch_found",
   "pass1_pass2_disposition": "ready",
   "source_binding": {
-    "pass1_artifact_sha256": "sha256:08b5a13aaf00f37bca4c7c12bd8fa5ebfa1fde4c91babb583f8eeddde691e0b7",
+    "pass1_artifact_sha256": "sha256:4bbab1381cf5e7b20336ddd37b7915e11452f8ce794cce8a9fa277dc2fa442ea",
     "reference_original_run_report_sha256": "sha256:08b9e3f042e251db8e69eb744f643f0605feb7b8a4c4e088b346b4f7ef86cdf1",
     "candidate_original_run_report_sha256": "sha256:962987906b3f05c953afbf47ab76f17eaf07399339bf61eac742aa1aeb385eaf",
     "reference_original_verified": true,
@@ -24,7 +24,7 @@
   "reproduction_verified_semantics": "When reproduction_evidence_tier is not independent_rerun_verified, reproduction_verified means the available boundary evidence is internally consistent and sufficient for the declared downstream disposition. It does not mean a fresh independent rerun reproduced the prefix.",
   "target": {
     "generated_token_step": 17,
-    "expected_runtime_checkpoint_step": 18,
+    "expected_runtime_checkpoint_step": 17,
     "matched_generated_prefix_length": 17
   },
   "prompt_reproduction": {
@@ -61,8 +61,8 @@
   "checkpoint_step_reproduction": {
     "status": "not_evaluated",
     "generated_token_step": 17,
-    "pass1_runtime_checkpoint_step": 18,
-    "expected_runtime_checkpoint_step": 18,
+    "pass1_runtime_checkpoint_step": 17,
+    "expected_runtime_checkpoint_step": 17,
     "evidence": "computed_from_pass1_step_mapping",
     "trace_runtime_checkpoint_step": null,
     "materialized_checkpoint_artifact_verified": false
@@ -73,11 +73,11 @@
   },
   "pass3_disposition": "blocked_by_reproduction",
   "localization_ref": {
-    "sha256": "sha256:08b5a13aaf00f37bca4c7c12bd8fa5ebfa1fde4c91babb583f8eeddde691e0b7",
+    "sha256": "sha256:4bbab1381cf5e7b20336ddd37b7915e11452f8ce794cce8a9fa277dc2fa442ea",
     "summary": {
       "pass1_status": "first_mismatch_found",
       "generated_token_step": 17,
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "matched_generated_prefix_length": 17,
       "prefix_availability": "embedded",
       "pass2_disposition": "ready",

@@ -5,7 +5,7 @@
   "resources": {
     "profile": {
       "file": "profile_v1.json",
-      "sha256": "sha256:e52a58951d09e5283d14031ab9fda24258d7d98963e3d0f27e3a6c057059bd49"
+      "sha256": "sha256:c78309ff8b5224470ef824c3d520f755331a40001bb9f09ced48652b749de913"
     },
     "reference_original": {
       "file": "reference_original.json",
@@ -25,7 +25,7 @@
     },
     "intra_layer_trace": {
       "file": "intra_layer_trace.json",
-      "sha256": "sha256:5766483c98ed989f6af8a76ea5bbac6026fb6b587b5247726fb8cdaf2af129c8"
+      "sha256": "sha256:37094b2f2729746d382fcdaf8ef59a7d7b8f072c5c25f65699aff279c834c482"
     }
   }
 }

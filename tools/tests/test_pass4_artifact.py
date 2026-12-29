@@ -528,8 +528,8 @@ class TestPass4PublicExportsAndStability(unittest.TestCase):
     def test_frozen_contracts_and_serializer_goldens_match_current_contract(self):
         expected = {
             "tools/test_fixtures/intra_layer_localization/pass4_contract.json": (
-                "fff60b99b49c5110b7438ffcc33ddf95"
-                "1b67a982382ff559e7affb53a6d38b23"
+                "cf2d74f906008b62633171e7d9c61376"
+                "68e1e35b094cdd8acbed697fb7028745"
             ),
             "tools/test_fixtures/intra_layer_localization/"
             "pass4_contract_examples.json": (
@@ -537,13 +537,13 @@ class TestPass4PublicExportsAndStability(unittest.TestCase):
                 "ed74c8c9154bd6606ef19d62b4780fd2"
             ),
             "tools/test_fixtures/differential_verification_contract.json": (
-                "0d8262e76f46db4051dcf31d176e758a"
-                "af388191256a6ee0cf781ab21f6678d0"
+                "9e79d6045fd264229f8d9d6aa6621a97"
+                "ac53b9f10b935049a2b6c65ba9a375bc"
             ),
             "tools/test_fixtures/layer_localization/golden/"
             "layer_localization_entry_mismatch.json": (
-                "1b3b8cc373ad3856fdb449710fdf9c48"
-                "553167a7334bb4f1d5472bdd2c8067d4"
+                "2439bbd3d40bf7a40aefe7c5df283411"
+                "4e3774637c3e97b14e510640c06db559"
             ),
         }
         for relative, digest in expected.items():

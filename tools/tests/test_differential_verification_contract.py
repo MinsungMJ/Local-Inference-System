@@ -280,25 +280,24 @@ class TestStepMapping(ContractTestCase):
         self.assertEqual(mapping["prefill_runtime_checkpoint_step"], 0)
         prefill = mapping["examples"][0]
         self.assertEqual(prefill["phase"], "prefill")
-        self.assertIsNone(prefill["generated_token_step"])
+        self.assertEqual(prefill["generated_token_step"], 0)
         self.assertEqual(prefill["runtime_checkpoint_step"], 0)
 
-    def test_first_decode_generated_token_maps_to_runtime_step_one(self):
+    def test_first_decode_step_selects_generated_token_one(self):
         example = self.data["checkpoint_step_mapping"]["examples"][1]
         self.assertEqual(example["phase"], "decode")
-        self.assertEqual(example["generated_token_step"], 0)
+        self.assertEqual(example["generated_token_step"], 1)
         self.assertEqual(example["runtime_checkpoint_step"], 1)
 
-    def test_decode_token_n_maps_to_runtime_step_n_plus_one(self):
+    def test_token_n_maps_to_runtime_step_n(self):
         mapping = self.data["checkpoint_step_mapping"]
-        self.assertEqual(mapping["decode_runtime_checkpoint_step_formula"], "generated_token_step + 1")
-        self.assertEqual(mapping["pass1_mismatch_index_to_runtime_checkpoint_step"], "N + 1")
+        self.assertEqual(mapping["decode_runtime_checkpoint_step_formula"], "generated_token_step")
+        self.assertEqual(mapping["pass1_mismatch_index_to_runtime_checkpoint_step"], "N")
         for example in mapping["examples"]:
-            if example["phase"] == "decode":
-                self.assertEqual(
-                    example["runtime_checkpoint_step"],
-                    example["generated_token_step"] + 1,
-                )
+            self.assertEqual(
+                example["runtime_checkpoint_step"],
+                example["generated_token_step"],
+            )
 
     def test_checkpoint_identity_distinguishes_generated_and_runtime_steps(self):
         fields = set(self.data["checkpoint_identity_fields"])

@@ -4,7 +4,7 @@
     "layout_version": 1,
     "model_family": "llama3_decoder",
     "stage_taxonomy": "lis.llama.intra_layer_stages/v1",
-    "runtime_checkpoint_step": 18,
+    "runtime_checkpoint_step": 17,
     "phase": "decode",
     "target_layer": 8,
     "batch_index": 0,
@@ -14,7 +14,7 @@
     "duplicate_coordinate_policy": "reject_artifact_before_write",
     "requested_coordinates": [
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "layer_input",
         "tensor_role": "layer_input",
@@ -25,7 +25,7 @@
         "execution_ordinal": 0
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_norm_output",
         "tensor_role": "attention_norm_output",
@@ -36,7 +36,7 @@
         "execution_ordinal": 1
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "query_projection_output",
         "tensor_role": "query_projection_output",
@@ -47,7 +47,7 @@
         "execution_ordinal": 2
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "key_projection_output",
         "tensor_role": "key_projection_output",
@@ -58,7 +58,7 @@
         "execution_ordinal": 3
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "value_projection_output",
         "tensor_role": "value_projection_output",
@@ -69,7 +69,7 @@
         "execution_ordinal": 4
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "rope_query_output",
         "tensor_role": "rope_query_output",
@@ -80,7 +80,7 @@
         "execution_ordinal": 5
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "rope_key_output",
         "tensor_role": "rope_key_output",
@@ -91,7 +91,7 @@
         "execution_ordinal": 6
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_scores",
         "tensor_role": "attention_scores",
@@ -102,7 +102,7 @@
         "execution_ordinal": 7
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_probabilities",
         "tensor_role": "attention_probabilities",
@@ -113,7 +113,7 @@
         "execution_ordinal": 8
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_context",
         "tensor_role": "attention_context",
@@ -124,7 +124,7 @@
         "execution_ordinal": 9
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_output_projection",
         "tensor_role": "attention_output_projection",
@@ -135,7 +135,7 @@
         "execution_ordinal": 10
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "post_attention_residual",
         "tensor_role": "post_attention_residual",
@@ -146,7 +146,7 @@
         "execution_ordinal": 11
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_norm_output",
         "tensor_role": "mlp_norm_output",
@@ -157,7 +157,7 @@
         "execution_ordinal": 12
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_gate_projection",
         "tensor_role": "mlp_gate_projection",
@@ -168,7 +168,7 @@
         "execution_ordinal": 13
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_up_projection",
         "tensor_role": "mlp_up_projection",
@@ -179,7 +179,7 @@
         "execution_ordinal": 14
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_gated_activation",
         "tensor_role": "mlp_gated_activation",
@@ -190,7 +190,7 @@
         "execution_ordinal": 15
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_down_projection",
         "tensor_role": "mlp_down_projection",
@@ -203,7 +203,7 @@
     ],
     "captured_coordinates": [
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "layer_input",
         "tensor_role": "layer_input",
@@ -214,7 +214,7 @@
         "execution_ordinal": 0
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_norm_output",
         "tensor_role": "attention_norm_output",
@@ -225,7 +225,7 @@
         "execution_ordinal": 1
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "query_projection_output",
         "tensor_role": "query_projection_output",
@@ -236,7 +236,7 @@
         "execution_ordinal": 2
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "key_projection_output",
         "tensor_role": "key_projection_output",
@@ -247,7 +247,7 @@
         "execution_ordinal": 3
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "value_projection_output",
         "tensor_role": "value_projection_output",
@@ -258,7 +258,7 @@
         "execution_ordinal": 4
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "rope_query_output",
         "tensor_role": "rope_query_output",
@@ -269,7 +269,7 @@
         "execution_ordinal": 5
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "rope_key_output",
         "tensor_role": "rope_key_output",
@@ -280,7 +280,7 @@
         "execution_ordinal": 6
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_scores",
         "tensor_role": "attention_scores",
@@ -291,7 +291,7 @@
         "execution_ordinal": 7
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_probabilities",
         "tensor_role": "attention_probabilities",
@@ -302,7 +302,7 @@
         "execution_ordinal": 8
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_context",
         "tensor_role": "attention_context",
@@ -313,7 +313,7 @@
         "execution_ordinal": 9
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "attention_output_projection",
         "tensor_role": "attention_output_projection",
@@ -324,7 +324,7 @@
         "execution_ordinal": 10
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "post_attention_residual",
         "tensor_role": "post_attention_residual",
@@ -335,7 +335,7 @@
         "execution_ordinal": 11
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_norm_output",
         "tensor_role": "mlp_norm_output",
@@ -346,7 +346,7 @@
         "execution_ordinal": 12
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_gate_projection",
         "tensor_role": "mlp_gate_projection",
@@ -357,7 +357,7 @@
         "execution_ordinal": 13
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_up_projection",
         "tensor_role": "mlp_up_projection",
@@ -368,7 +368,7 @@
         "execution_ordinal": 14
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_gated_activation",
         "tensor_role": "mlp_gated_activation",
@@ -379,7 +379,7 @@
         "execution_ordinal": 15
       },
       {
-        "runtime_checkpoint_step": 18,
+        "runtime_checkpoint_step": 17,
         "layer_index": 8,
         "stage_id": "mlp_down_projection",
         "tensor_role": "mlp_down_projection",
@@ -411,7 +411,7 @@
   },
   "intra_layer_trace": [
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "layer_input",
@@ -457,7 +457,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "attention_norm_output",
@@ -503,7 +503,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "query_projection_output",
@@ -549,7 +549,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "key_projection_output",
@@ -595,7 +595,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "value_projection_output",
@@ -641,7 +641,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "rope_query_output",
@@ -687,7 +687,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "rope_key_output",
@@ -733,7 +733,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "attention_scores",
@@ -779,7 +779,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "attention_probabilities",
@@ -825,7 +825,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "attention_context",
@@ -871,7 +871,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "attention_output_projection",
@@ -917,7 +917,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "post_attention_residual",
@@ -963,7 +963,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "mlp_norm_output",
@@ -1009,7 +1009,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "mlp_gate_projection",
@@ -1055,7 +1055,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "mlp_up_projection",
@@ -1101,7 +1101,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "mlp_gated_activation",
@@ -1147,7 +1147,7 @@
       }
     },
     {
-      "runtime_checkpoint_step": 18,
+      "runtime_checkpoint_step": 17,
       "phase": "decode",
       "layer_index": 8,
       "stage_id": "mlp_down_projection",

@@ -56,7 +56,7 @@
     "original_run_report_sha256_matches_role",
     "pass1_artifact_sha256_matches_localization_reference",
     "generated_token_step_matches_prefix_count",
-    "runtime_checkpoint_step_equals_generated_token_step_plus_one",
+    "runtime_checkpoint_step_equals_generated_token_step",
     "context_position_equals_prompt_count_plus_prefix_count",
     "input_config_binary_and_policy_identity_continuity"
   ],
@@ -80,7 +80,7 @@
     "prefix_start_generated_step": 0,
     "prefix_end_generated_step_exclusive": 2,
     "target_generated_token_step": 2,
-    "runtime_checkpoint_step": 3,
+    "runtime_checkpoint_step": 2,
     "prompt_token_count": 4,
     "context_position": 6,
     "selection_policy": "lis_policy_modified_greedy_v1",

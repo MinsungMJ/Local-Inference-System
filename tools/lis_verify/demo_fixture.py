@@ -161,7 +161,7 @@ def _validate_profile(profile: dict[str, Any]) -> None:
     if profile["layer_indices"] != [0, 4, 8, 12]:
         raise DemoFixtureError("demo layer coverage is not frozen")
     if (
-        profile["runtime_checkpoint_step"] != 18
+        profile["runtime_checkpoint_step"] != 17
         or profile["target_layer"] != 8
         or profile["total_layer_count"] != 13
         or profile["candidate_intra_layer_mismatch_stage_order"] != 7

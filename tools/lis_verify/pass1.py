@@ -53,13 +53,18 @@ SUPPORTED_MODEL_FAMILIES = frozenset({
 
 
 def runtime_checkpoint_step_for_generated(generated_token_step: int) -> int:
+    """Return the checkpoint step whose logits select this generated token.
+
+    Prefill is checkpoint step 0 and selects generated token 0. Decode step N
+    reads token N - 1 and selects token N.
+    """
     if (
         isinstance(generated_token_step, bool)
         or not isinstance(generated_token_step, int)
         or generated_token_step < 0
     ):
         raise ValueError("generated_token_step must be a non-negative integer")
-    return generated_token_step + 1
+    return generated_token_step
 
 
 def locate_first_selected_token_mismatch(

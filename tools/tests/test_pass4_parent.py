@@ -334,7 +334,7 @@ class TestPass4CanonicalIdentity(Pass4ParentCase):
                 )
 
     def test_bool_float_and_string_cannot_substitute_for_parent_integer(self):
-        for value in (True, 18.0, "18"):
+        for value in (True, 17.0, "17"):
             wrapper = support.wrapper_from_mutated_parent(
                 self.case,
                 "discovery",

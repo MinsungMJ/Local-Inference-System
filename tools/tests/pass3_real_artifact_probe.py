@@ -45,7 +45,7 @@ from lis_verify.pass3_model import (
 
 
 PROMPT_TOKEN_IDS = (0,)
-TARGET_GENERATED_STEP = 0
+TARGET_GENERATED_STEP = 1
 TARGET_RUNTIME_CHECKPOINT_STEP = 1
 CONTROLLED_LAYER = 4
 CONTROLLED_ELEMENT = 0
@@ -144,9 +144,14 @@ def _pass1_for_actual_originals(
         pass1.localization.runtime_checkpoint_step
         == TARGET_RUNTIME_CHECKPOINT_STEP
     )
-    assert pass1.localization.matched_generated_prefix_length == 0
+    assert (
+        pass1.localization.matched_generated_prefix_length
+        == TARGET_GENERATED_STEP
+    )
     assert pass1.prefix_for_reproduction is not None
-    assert pass1.prefix_for_reproduction.token_count == 0
+    assert (
+        pass1.prefix_for_reproduction.token_count == TARGET_GENERATED_STEP
+    )
     return pass1
 
 
@@ -180,7 +185,9 @@ def _ready_actual_pass2(*args):
     assert pass2.source_binding.verified
     assert pass2.prompt_reproduction.status == "verified"
     assert pass2.prefix_reproduction.status == "verified"
-    assert pass2.prefix_reproduction.expected_token_count == 0
+    assert (
+        pass2.prefix_reproduction.expected_token_count == TARGET_GENERATED_STEP
+    )
     assert pass2.policy_reproduction.status == "verified"
     assert pass2.policy_reproduction.build_continuity_verified
     assert pass2.context_reproduction.status == "verified"
@@ -452,7 +459,10 @@ def main(argv):
         "output_mode", "prompt_sequences",
     ):
         assert original_semantics[field] == candidate_original_semantics[field]
-    assert original_semantics["selected_token_ids"][0] != candidate_original_semantics["selected_token_ids"][0]
+    assert (
+        original_semantics["selected_token_ids"][TARGET_GENERATED_STEP]
+        != candidate_original_semantics["selected_token_ids"][TARGET_GENERATED_STEP]
+    )
 
     pass2_a, result_a, semantics_a, reference_id, candidate_id = (
         _test_independent_same_semantics(

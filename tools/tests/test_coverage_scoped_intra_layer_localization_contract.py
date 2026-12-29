@@ -301,7 +301,7 @@ class TestPass4BackwardCompatibility(Pass4ContractFixtureTestCase):
         )
         self.assertEqual(
             actual,
-            "sha256:d416381eec06c011426ad1c840ec044334c0ffec73bc62e0f0ece3737df15cf2",
+            "sha256:b5bd4cf10dc938b8bc543c001463faef44cfac80300d5caa636fc7b66bfa5cd2",
         )
         self.assertEqual(actual, expected)
         self.assertFalse(

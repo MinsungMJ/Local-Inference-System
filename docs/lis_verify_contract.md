@@ -320,9 +320,9 @@ source_localization_ref_sha256
 V1 requires a non-empty prefix of at most 64 IDs, a policy identity of
 `raw_greedy` or `lis_policy_modified_greedy_v1` plus its SHA-256, generated
 range `[0, token_count)`, target generated step equal to `token_count`, runtime
-checkpoint step `N + 1`, and context position equal to prompt count plus prefix
-count. The exact Pass 0 artifact is also bound. Raw token IDs are omitted by
-default.
+checkpoint step equal to the target generated step, and context position equal
+to prompt count plus prefix count. The exact Pass 0 artifact is also bound. Raw
+token IDs are omitted by default.
 
 The policy digest is SHA-256 over UTF-8 sorted compact JSON with one trailing
 newline and domain `lis.selection_policy/v1`. The profile records selection
@@ -417,6 +417,13 @@ The following block mirrors the corresponding fields in
 Amendment, December 2026: section 6 now ends a cross-backend mismatch after
 Pass 2. Every field, enum value, and exit code is unchanged, and a report that
 was valid before is still valid, so the contract version stays the same.
+
+Amendment, December 2026: a mismatch at generated step `N` is now captured at
+runtime checkpoint step `N`. The previous rule used `N + 1`, a step that the
+reproduction run never executes, so no real mismatch could be located. The field
+names are unchanged. A LIS binary built before this amendment rejects the new
+binding file, so a comparison that includes such a build still reports the token
+mismatch but cannot name a layer.
 
 M1 consumed this contract to implement packaging, parsing, report models,
 canonical bundle publication, deterministic rendering, state-machine

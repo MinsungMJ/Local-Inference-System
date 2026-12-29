@@ -78,7 +78,7 @@ class ForcedPrefixBindingTestCase(unittest.TestCase):
             self.reference.identity.run_report_sha256,
         )
         self.assertEqual(raw["token_count"], 17)
-        self.assertEqual(raw["runtime_checkpoint_step"], 18)
+        self.assertEqual(raw["runtime_checkpoint_step"], 17)
 
     def test_valid_reproduction_retains_only_target_token(self):
         validate_forced_prefix_reproduction(

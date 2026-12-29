@@ -188,7 +188,7 @@ static void test_cli_pass3_producer_contract(void)
                run_pass3_cli_case(same_token_path, &original_reference), 0);
 
     expect_status("pass3 selected-token control configure",
-                  lis_cli_test_override_selected_token(0U, 1U),
+                  lis_cli_test_override_selected_token(1U, 1U),
                   LIS_STATUS_OK);
     expect_int("pass3 original controlled boundary run",
                run_pass3_cli_case(same_token_path, &original_candidate), 0);

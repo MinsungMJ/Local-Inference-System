@@ -209,7 +209,7 @@ class TestSourceBinding(unittest.TestCase):
         case = ready_case()
         case["reference_raw"]["checkpoint_layout"][
             "runtime_checkpoint_step"
-        ] = 17
+        ] = 18
         rerender(case, "reference")
         self.assertEqual(
             run_case(case).reason_codes,

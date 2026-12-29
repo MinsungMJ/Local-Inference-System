@@ -63,7 +63,7 @@ FIXTURE_ROOT = ROOT / "tools" / "test_fixtures" / "lis_verify_contract"
 LEGACY_FIXTURE = (
     ROOT / "tools" / "test_fixtures" / "differential_verification_contract.json"
 )
-LEGACY_SHA256 = "0d8262e76f46db4051dcf31d176e758aaf388191256a6ee0cf781ab21f6678d0"
+LEGACY_SHA256 = "9e79d6045fd264229f8d9d6aa6621a97ac53b9f10b935049a2b6c65ba9a375bc"
 
 
 def load(name):
