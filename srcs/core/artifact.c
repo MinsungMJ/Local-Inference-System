@@ -47,6 +47,18 @@ static lis_status lis_artifact_os_random_source(void *context,
     return LIS_STATUS_OK;
 }
 
+lis_status lis_artifact_close_output(FILE *fp)
+{
+    /* fclose reports only the last flush. An earlier failed flush has already
+     * dropped its data, so the stream error must be checked as well. */
+    const int write_failed = ferror(fp);
+
+    if (fclose(fp) != 0 || write_failed) {
+        return LIS_STATUS_IO;
+    }
+    return LIS_STATUS_OK;
+}
+
 lis_status lis_artifact_set_id_generate_with_source(
     lis_artifact_set_id *out,
     lis_artifact_random_source_fn source,
@@ -1003,10 +1015,7 @@ lis_status lis_artifact_write_run_report_md(
     fprintf(fp, "- Token IDs and digests are retained for reproducibility; "
                 "raw text and absolute paths are omitted by default.\n");
 
-    if (fclose(fp) != 0) {
-        return LIS_STATUS_IO;
-    }
-    return LIS_STATUS_OK;
+    return lis_artifact_close_output(fp);
 }
 
 lis_status lis_artifact_write_run_report(
@@ -1156,8 +1165,5 @@ lis_status lis_artifact_write_run_report(
         fp, lis_artifact_selection_policy_name(report->options));
     fputs("}}", fp);
 
-    if (fclose(fp) != 0) {
-        return LIS_STATUS_IO;
-    }
-    return LIS_STATUS_OK;
+    return lis_artifact_close_output(fp);
 }

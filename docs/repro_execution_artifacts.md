@@ -136,9 +136,25 @@ Artifact requests are fail-closed:
 
 - if required identity cannot be captured, LIS reports an artifact error
   explicitly instead of silently emitting a partial JSON file
-- if report writing fails, the CLI reports the artifact failure
+- if any write or the close fails, the CLI reports the artifact failure and
+  exits with a failure status, even when later writes succeed
+- every run needs 16 random bytes from the operating system for its
+  `artifact_set_id`, also when it writes no artifact; without them it stops
+  before inference
 - unsupported combinations are rejected explicitly; `--report-json` together
   with `--forced-prefix` requires the internal source-binding input
+
+The run report, its Markdown companion, the decode trace, and the layer trace
+follow one file policy:
+
+| Property | Behavior |
+|---|---|
+| File mode | `0666` reduced by the umask: `0600` with `0077`, `0644` with `0022`, `0664` with `0002`. Set the umask, or write to a private directory, when the artifact must stay private. |
+| Existing file | Replaced |
+| Missing directory or failed write | The run fails. An incomplete file may remain at the path. |
+
+`lis-verify` does not depend on the umask. It gives the C program a mode-`0700`
+directory and creates its own files with mode `0600`.
 
 Pass 5 M0 froze the additive `forced_prefix` report object and its source-binding
 rules in `docs/lis_verify_contract.md`. The M3 producer now permits the
@@ -370,9 +386,9 @@ Layer-trace artifact writing is fail-closed:
   inference.
 - If capture overflows, LIS reports the artifact error and leaves the requested
   path untouched for that run.
-- If the output file cannot be opened or `fclose` fails, LIS reports the
-  artifact error explicitly. A partial file may remain on disk when the close
-  fails, consistent with the other artifact writers.
+- If the output file cannot be opened, or a write or the close fails, LIS reports
+  the artifact error explicitly. A partial file may then remain on disk,
+  consistent with the other artifact writers.
 
 ## Intra-Layer Artifact Extension
 

@@ -625,8 +625,5 @@ lis_status lis_layer_trace_artifact_write(const lis_layer_trace_artifact *artifa
     }
     fputs("}", fp);
 
-    if (fclose(fp) != 0) {
-        return LIS_STATUS_IO;
-    }
-    return LIS_STATUS_OK;
+    return lis_artifact_close_output(fp);
 }

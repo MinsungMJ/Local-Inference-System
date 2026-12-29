@@ -594,6 +594,34 @@ static void test_artifact_set_id_lifecycle(void)
     }
 }
 
+/* A failed write in the middle of a file leaves nothing for fclose to flush,
+ * so fclose alone succeeds. A write to a read-only stream does the same. */
+static void test_artifact_close_reports_earlier_write_failure(void)
+{
+    const char *path = "srcs/libs/test_artifact_close.tmp";
+    FILE *fp = fopen(path, "wb");
+
+    if (fp == NULL) {
+        fprintf(stderr, "artifact close fixture failed\n");
+        ++g_failures;
+        return;
+    }
+    fputs("complete", fp);
+    expect_status("artifact close complete file",
+                  lis_artifact_close_output(fp), LIS_STATUS_OK);
+
+    fp = fopen(path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "artifact close reopen failed\n");
+        ++g_failures;
+    } else {
+        (void)fputc('x', fp);
+        expect_status("artifact close after failed write",
+                      lis_artifact_close_output(fp), LIS_STATUS_IO);
+    }
+    remove(path);
+}
+
 static lis_layer_trace_step make_layer_output_step(size_t step_index,
                                                    size_t layer_index,
                                                    float value)
@@ -3332,6 +3360,7 @@ int main(void)
     test_checkpoint_digest_vectors();
     test_generic_sha256_vectors();
     test_artifact_set_id_lifecycle();
+    test_artifact_close_reports_earlier_write_failure();
     test_layer_trace_coordinate_guards();
     test_intra_layer_stage_taxonomy();
     test_intra_layer_stage_lookup_rejects_unknown();

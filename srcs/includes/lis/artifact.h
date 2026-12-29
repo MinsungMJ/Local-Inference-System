@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #define LIS_ARTIFACT_SCHEMA "lis.execution_artifact/v1"
 #define LIS_ARTIFACT_DIGEST_HEX_LEN 16
@@ -144,6 +145,9 @@ const char *lis_artifact_output_mode_name(lis_artifact_output_mode mode);
 
 void lis_artifact_digest_hex(const lis_artifact_fingerprint *fingerprint,
                              char out_hex[LIS_ARTIFACT_DIGEST_HEX_LEN + 1U]);
+
+/* Close an artifact file. LIS_STATUS_IO if any write to it failed. */
+lis_status lis_artifact_close_output(FILE *fp);
 
 lis_status lis_artifact_set_id_generate(lis_artifact_set_id *out);
 lis_status lis_artifact_set_id_generate_with_source(
