@@ -558,5 +558,40 @@ class TestRealAdapter(unittest.TestCase):
         )
 
 
+class TestAcceptanceSourceBinding(unittest.TestCase):
+    def test_same_revision_does_not_excuse_a_different_source(self):
+        digest = "sha256:" + "1" * 64
+        manifest = AcceptanceManifest(
+            source_revision="a" * 40,
+            source_tree_sha256=digest,
+            dependency_sha256="sha256:" + "2" * 64,
+            commands_sha256="sha256:" + "3" * 64,
+            clean_state_observed=True,
+        )
+        context = SimpleNamespace(
+            request=SimpleNamespace(acceptance_manifest=manifest)
+        )
+
+        def candidate(**changes):
+            provenance = {
+                "revision": "a" * 40, "source_sha256": digest, "dirty": False,
+            }
+            provenance.update(changes)
+            return SimpleNamespace(provenance=SimpleNamespace(**provenance))
+
+        _validate_acceptance_candidate(context, candidate())
+        for changes in (
+            {"source_sha256": "sha256:" + "4" * 64},
+            {"revision": "b" * 40},
+            {"revision": None},
+            {"dirty": True},
+            {"dirty": None},
+        ):
+            with self.subTest(**changes), self.assertRaisesRegex(
+                RealExecutionError, "does not bind"
+            ):
+                _validate_acceptance_candidate(context, candidate(**changes))
+
+
 if __name__ == "__main__":
     unittest.main()
