@@ -180,6 +180,14 @@ _CROSS_GENERATION_PATHS = (
 )
 
 
+_POLICY_FIELDS = (
+    "decision_field",
+    "decision_semantics",
+    "evidence_level",
+    "digest_contract_identity",
+)
+
+
 def _bounded_detail(value: Any, fallback: str) -> str:
     if not isinstance(value, str) or not value:
         value = fallback
@@ -251,6 +259,16 @@ def _fail(
     )
 
 
+def _block(reason: Pass4ReasonCode, detail: str) -> None:
+    """Reject the Pass 3 parent evidence."""
+    _fail(Pass4Status.COMPARISON_BLOCKED_BY_PASS3, reason, detail)
+
+
+def _unbound(reason: Pass4ReasonCode, detail: str) -> None:
+    """Reject a run report or trace that does not match its Pass 3 parent."""
+    _fail(Pass4Status.SOURCE_BINDING_INCONSISTENT, reason, detail)
+
+
 def _require_int(
     value: Any,
     label: str,
@@ -258,11 +276,7 @@ def _require_int(
     minimum: int = 0,
 ) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-            label,
-        )
+        _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, label)
     return value
 
 
@@ -277,11 +291,7 @@ def _require_string(
         or not value
         or len(value.encode("utf-8")) > limit
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_ARTIFACT_MALFORMED,
-            label,
-        )
+        _block(Pass4ReasonCode.PARENT_ARTIFACT_MALFORMED, label)
     return value
 
 
@@ -296,11 +306,7 @@ def _require_sha(
         or len(value.encode("utf-8")) > MAX_IDENTITY_BYTES
         or not _SHA256.fullmatch(value)
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            reason,
-            label,
-        )
+        _block(reason, label)
     return value
 
 
@@ -491,7 +497,10 @@ class CanonicalPass3Artifact:
             raise Pass4ArtifactLoadError(
                 "Pass 3 artifact", "canonical JSON could not be produced"
             ) from exc
-        return cls.from_json(rendered)
+        # Parsing applies the same strict rules and bounds as a file; the text is
+        # already canonical, so it is not rendered again.
+        _strict_bounded_object(rendered, label="Pass 3 artifact")
+        return cls(sha256_text(rendered), rendered)
 
     @classmethod
     def load(cls, path) -> "CanonicalPass3Artifact":
@@ -518,8 +527,7 @@ class CanonicalPass3Artifact:
             or rendered != self.canonical_text
             or sha256_text(rendered) != self.artifact_sha256
         ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_ARTIFACT_MALFORMED,
                 "parent canonical identity inconsistent",
             )
@@ -608,56 +616,42 @@ def load_canonical_pass2_artifact(path) -> CanonicalPass2Artifact:
 
 def _coordinate(raw: Any, label: str) -> CheckpointCoordinate:
     if not isinstance(raw, dict) or set(raw) != set(_COORDINATE_FIELDS):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-            label,
-        )
+        _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, label)
     values = {}
     for field in _COORDINATE_FIELDS:
         value = raw[field]
         if field == "tensor_role":
             if not isinstance(value, str) or not value:
-                _fail(
-                    Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-                    Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-                    label,
-                )
+                _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, label)
         else:
             _require_int(value, label)
         values[field] = value
     try:
         return CheckpointCoordinate(**values)
     except ValueError as exc:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-            label,
-        )
+        _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, label)
         raise AssertionError from exc
+
+
+def _require_ordered(
+    coordinates: tuple[CheckpointCoordinate, ...], label: str
+) -> None:
+    seen = set()
+    previous = None
+    for item in coordinates:
+        if item.logical_key in seen or (
+            previous is not None and item.order_key <= previous
+        ):
+            _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, label)
+        seen.add(item.logical_key)
+        previous = item.order_key
 
 
 def _coordinate_list(raw: Any, label: str) -> tuple[CheckpointCoordinate, ...]:
     if not isinstance(raw, list):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-            label,
-        )
+        _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, label)
     result = tuple(_coordinate(item, label) for item in raw)
-    seen = set()
-    previous = None
-    for item in result:
-        if item.logical_key in seen or (
-            previous is not None and item.order_key <= previous
-        ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-                Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-                label,
-            )
-        seen.add(item.logical_key)
-        previous = item.order_key
+    _require_ordered(result, label)
     return result
 
 
@@ -679,8 +673,7 @@ def _coverage_partition(
     )
     missing_raw = coverage.get(f"{side}_missing")
     if not isinstance(missing_raw, list):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"parent.coverage.{side}_missing",
         )
@@ -691,8 +684,7 @@ def _coverage_partition(
             "state",
             "detail",
         }:
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"parent.coverage.{side}_missing",
             )
@@ -702,40 +694,25 @@ def _coverage_partition(
         try:
             state = CoverageState(entry["state"])
         except (TypeError, ValueError) as exc:
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"parent.coverage.{side}_missing",
             )
             raise AssertionError from exc
         if state == CoverageState.CAPTURED:
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"parent.coverage.{side}_missing",
             )
         detail = entry["detail"]
         if detail is not None and not isinstance(detail, str):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"parent.coverage.{side}_missing",
             )
         missing.append(coordinate)
     missing_tuple = tuple(missing)
-    seen = set()
-    previous = None
-    for item in missing_tuple:
-        if item.logical_key in seen or (
-            previous is not None and item.order_key <= previous
-        ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-                Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-                f"parent.coverage.{side}_missing",
-            )
-        seen.add(item.logical_key)
-        previous = item.order_key
+    _require_ordered(missing_tuple, f"parent.coverage.{side}_missing")
     requested_keys = tuple(item.logical_key for item in requested)
     captured_keys = tuple(item.logical_key for item in captured)
     missing_keys = tuple(item.logical_key for item in missing_tuple)
@@ -748,8 +725,7 @@ def _coverage_partition(
         or missing_keys
         != tuple(key for key in requested_keys if key not in captured_set)
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"parent.coverage.{side}",
         )
@@ -762,11 +738,7 @@ def _validate_coverage_and_localization(
 ) -> None:
     coverage = raw.get("coverage")
     if not isinstance(coverage, dict):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-            f"{generation}.coverage",
-        )
+        _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, f"{generation}.coverage")
     ref_requested, ref_captured, _ = _coverage_partition(coverage, "reference")
     cand_requested, cand_captured, _ = _coverage_partition(coverage, "candidate")
     common = _coordinate_list(
@@ -803,11 +775,7 @@ def _validate_coverage_and_localization(
         or comparable
         != tuple(item for item in common if item.logical_key in comparable_keys)
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-            f"{generation}.coverage",
-        )
+        _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, f"{generation}.coverage")
     if (
         raw.get("pass3_status")
         in (
@@ -816,16 +784,14 @@ def _validate_coverage_and_localization(
         )
         and (not ref_requested or not cand_requested)
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.coverage.requested",
         )
 
     comparisons = raw.get("comparisons")
     if not isinstance(comparisons, dict):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             f"{generation}.comparisons",
         )
@@ -843,14 +809,12 @@ def _validate_coverage_and_localization(
         or not isinstance(truncated, bool)
         or not isinstance(items, list)
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             f"{generation}.comparisons",
         )
     if truncated or total != serialized or serialized != len(items):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_COMPARISONS_TRUNCATED,
             f"{generation}.comparisons",
         )
@@ -874,8 +838,7 @@ def _validate_coverage_and_localization(
             )
             or not isinstance(item.get("evidence_level"), str)
         ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"{generation}.comparisons.items",
             )
@@ -898,8 +861,7 @@ def _validate_coverage_and_localization(
                 )
             )
         ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"{generation}.comparisons.items",
             )
@@ -913,8 +875,7 @@ def _validate_coverage_and_localization(
     if len(item_coordinates_tuple) != len(
         {item.logical_key for item in item_coordinates_tuple}
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.comparisons.items",
         )
@@ -928,8 +889,7 @@ def _validate_coverage_and_localization(
         len(expected_items) != len(item_coordinates_tuple)
         or expected_items != item_coordinates_tuple
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.comparisons.items",
         )
@@ -937,8 +897,7 @@ def _validate_coverage_and_localization(
     status = raw.get("pass3_status")
     localization = raw.get("localization")
     if not isinstance(localization, dict):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.localization",
         )
@@ -957,24 +916,21 @@ def _validate_coverage_and_localization(
     if localization.get("last_observed_equivalent_layer") != (
         last.layer_index if last is not None else None
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.localization.last_equivalent",
         )
     interval = localization.get("suspect_interval")
     if status == Pass3Status.OBSERVABLE_MISMATCH_FOUND.value:
         if mismatch is None or not isinstance(interval, dict):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"{generation}.localization",
             )
         try:
             first_false = equivalents.index(False)
         except ValueError as exc:
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"{generation}.comparisons.prefix",
             )
@@ -989,8 +945,7 @@ def _validate_coverage_and_localization(
             or localization.get("earliest_observable_suspect_layer")
             != mismatch.layer_index
         ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"{generation}.localization",
             )
@@ -998,15 +953,13 @@ def _validate_coverage_and_localization(
             item_coordinates_tuple[first_false - 1] if first_false else None
         )
         if last != expected_last:
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
                 f"{generation}.localization.last_equivalent",
             )
         _validate_parent_interval(interval, last, mismatch, generation)
     elif mismatch is not None or interval is not None:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.localization",
         )
@@ -1019,8 +972,7 @@ def _validate_parent_interval(
     generation: str,
 ) -> None:
     if not isinstance(raw, dict):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.localization.suspect_interval",
         )
@@ -1039,8 +991,7 @@ def _validate_parent_interval(
     if interval_last != last or interval_mismatch != mismatch or raw.get(
         "end_inclusive"
     ) is not True:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.localization.suspect_interval",
         )
@@ -1070,8 +1021,7 @@ def _validate_parent_interval(
         )
         or missing != expected_missing
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
             f"{generation}.localization.suspect_interval",
         )
@@ -1086,8 +1036,7 @@ def _validate_parent_source_structure(raw: dict[str, Any], generation: str) -> N
         if value is None:
             continue
         if not isinstance(value, dict):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
                 f"{generation}.source_binding.{side}",
             )
@@ -1106,8 +1055,7 @@ def _validate_parent_source_structure(raw: dict[str, Any], generation: str) -> N
             )
         set_id = value.get("artifact_set_id")
         if not isinstance(set_id, str) or not _ARTIFACT_SET_ID.fullmatch(set_id):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
                 f"{generation}.source_binding.{side}.artifact_set_id",
             )
@@ -1117,12 +1065,7 @@ def _validate_pass3_representation(
     raw: dict[str, Any],
     generation: str,
 ) -> None:
-    if raw.get("schema") != SCHEMA or raw.get("kind") != "layer_localization":
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_ARTIFACT_MALFORMED,
-            f"{generation}.identity",
-        )
+    """Check the fields of an artifact whose schema and kind are known."""
     _require_string(raw.get("contract_version"), f"{generation}.contract_version")
     status = raw.get("pass3_status")
     pass2_sha = raw.get("pass2_artifact_sha256")
@@ -1136,31 +1079,24 @@ def _validate_pass3_representation(
         Pass3Status.OBSERVABLE_MISMATCH_FOUND.value,
         Pass3Status.NO_MISMATCH_IN_CAPTURED_COVERAGE.value,
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
             f"{generation}.pass2_artifact_sha256",
         )
     if not isinstance(raw.get("pass2_object_artifact_coherence_verified"), bool):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
             f"{generation}.pass2_object_artifact_coherence_verified",
         )
     target = raw.get("target")
     if not isinstance(target, dict):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT,
-            f"{generation}.target",
-        )
+        _block(Pass4ReasonCode.PARENT_LOCALIZATION_INCOHERENT, f"{generation}.target")
     _require_int(
         target.get("runtime_checkpoint_step"),
         f"{generation}.target.runtime_checkpoint_step",
     )
     if not isinstance(raw.get("checkpoint_artifact_binding_verified"), bool):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
             f"{generation}.checkpoint_artifact_binding_verified",
         )
@@ -1174,8 +1110,7 @@ def _validate_pass3_representation(
             or raw.get("checkpoint_artifact_binding_verified") is not True
             or not isinstance(pass2_evidence, dict)
         ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
                 f"{generation}.upstream_evidence",
             )
@@ -1196,8 +1131,7 @@ def _validate_pass3_representation(
             or evidence_step != generated_step + 1
             or evidence_step != target_step
         ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
                 f"{generation}.pass2_evidence",
             )
@@ -1206,24 +1140,17 @@ def _validate_pass3_representation(
             not isinstance(source_binding.get(side), dict)
             for side in ("reference", "candidate")
         ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
                 f"{generation}.source_binding",
             )
     evidence = raw.get("evidence")
     if not isinstance(evidence, dict):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             f"{generation}.evidence",
         )
-    for field in (
-        "decision_field",
-        "decision_semantics",
-        "evidence_level",
-        "digest_contract_identity",
-    ):
+    for field in _POLICY_FIELDS:
         value = evidence.get(field)
         if value is not None:
             _require_string(value, f"{generation}.evidence.{field}")
@@ -1232,21 +1159,14 @@ def _validate_pass3_representation(
         Pass3Status.NO_MISMATCH_IN_CAPTURED_COVERAGE.value,
     ) and any(
         not isinstance(evidence.get(field), str) or not evidence[field]
-        for field in (
-            "decision_field",
-            "decision_semantics",
-            "evidence_level",
-            "digest_contract_identity",
-        )
+        for field in _POLICY_FIELDS
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             f"{generation}.evidence",
         )
     if raw.get("semantic_limits") != _SEMANTIC_LIMITS:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             f"{generation}.semantic_limits",
         )
@@ -1257,8 +1177,7 @@ def _validate_pass3_representation(
         or len(reasons) != len(set(reasons))
         or any(not isinstance(value, str) or not value for value in reasons)
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             f"{generation}.reason_codes",
         )
@@ -1272,11 +1191,7 @@ def _validate_pass3_representation(
     else:
         expected = Pass3DownstreamDisposition.BLOCKED.value
     if disposition != expected:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
-            f"{generation}.status",
-        )
+        _block(Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT, f"{generation}.status")
     _validate_parent_source_structure(raw, generation)
     _validate_coverage_and_localization(raw, generation)
 
@@ -1292,23 +1207,17 @@ def validate_pass3_artifact_coherence(
         raise TypeError("artifact must be a CanonicalPass3Artifact")
     raw = artifact.materialize_verified()
     if raw.get("schema") != SCHEMA or raw.get("kind") != "layer_localization":
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_ARTIFACT_MALFORMED,
-            "parent unsupported identity",
-        )
+        _block(Pass4ReasonCode.PARENT_ARTIFACT_MALFORMED, "parent unsupported identity")
     try:
         expected = serialize_pass3(result)
     except (AttributeError, TypeError, ValueError, RecursionError) as exc:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             "parent typed representation malformed",
         )
         raise AssertionError from exc
     if raw != expected:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             "parent typed artifact disagreement",
         )
@@ -1326,8 +1235,7 @@ def _source_identity(raw: dict[str, Any], side: str) -> ParentSourceIdentity:
             value["artifact_set_id"],
         )
     except (KeyError, TypeError, ValueError) as exc:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
             f"parent.source_binding.{side}",
         )
@@ -1349,11 +1257,7 @@ def _parent_binding(
             role == Pass3ParentRole.AUTHORITATIVE_PASS3B,
         )
     except (KeyError, TypeError, ValueError) as exc:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
-            "parent binding",
-        )
+        _block(Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT, "parent binding")
         raise AssertionError from exc
 
 
@@ -1361,22 +1265,14 @@ def _materialize_pass2(artifact: CanonicalPass2Artifact) -> dict[str, Any]:
     try:
         raw = artifact.materialize_verified()
     except (Pass3InputError, MalformedRunReport, RecursionError, ValueError) as exc:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
-            "pass2.artifact",
-        )
+        _block(Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT, "pass2.artifact")
         raise AssertionError from exc
     if (
         raw.get("schema") != SCHEMA
         or raw.get("kind") != "prefix_policy_reproduction"
         or raw.get("contract_version") != PASS3_CONTRACT_VERSION
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
-            "pass2.identity",
-        )
+        _block(Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT, "pass2.identity")
     return raw
 
 
@@ -1388,30 +1284,17 @@ def _pass2_binding(
 ) -> dict[str, Any]:
     raw = _materialize_pass2(artifact)
     if artifact.artifact_sha256 != parent_raw.get("pass2_artifact_sha256"):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
-            f"{label}.sha",
-        )
+        _block(Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT, f"{label}.sha")
     if parent_raw.get("pass2_object_artifact_coherence_verified") is not True:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
             f"{label}.coherence",
         )
     tier = raw.get("reproduction_evidence_tier")
     if not isinstance(tier, str) or tier == REPRODUCTION_REQUEST_ONLY:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
-            f"{label}.tier",
-        )
+        _block(Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT, f"{label}.tier")
     if raw.get("pass2_status") != "reproduction_verified":
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
-            f"{label}.status",
-        )
+        _block(Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT, f"{label}.status")
     target = raw.get("target")
     parent_target = parent_raw.get("target")
     parent_evidence = parent_raw.get("pass2_evidence")
@@ -1420,11 +1303,7 @@ def _pass2_binding(
         or not isinstance(parent_target, dict)
         or not isinstance(parent_evidence, dict)
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
-            f"{label}.target",
-        )
+        _block(Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT, f"{label}.target")
     generated = target.get("generated_token_step")
     runtime_step = target.get("expected_runtime_checkpoint_step")
     if (
@@ -1440,15 +1319,10 @@ def _pass2_binding(
         or parent_evidence.get("generated_token_step") != generated
         or parent_evidence.get("reproduction_evidence_tier") != tier
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
-            Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
-            f"{label}.step",
-        )
+        _block(Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT, f"{label}.step")
     binding = raw.get("source_binding")
     if not isinstance(binding, dict):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
             f"{label}.source_binding",
         )
@@ -1470,8 +1344,7 @@ def _pass2_binding(
             or value != parent_source.get("run_report_sha256")
             or parent_evidence.get(field) != binding.get(field)
         ):
-            _fail(
-                Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+            _block(
                 Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
                 f"{label}.source_binding.{side}",
             )
@@ -1481,8 +1354,7 @@ def _pass2_binding(
         or parent_evidence.get("localization_ref_sha256")
         != localization.get("sha256")
     ):
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_UPSTREAM_EVIDENCE_INCOHERENT,
             f"{label}.localization_ref",
         )
@@ -1568,8 +1440,7 @@ def _build_parent(
     try:
         return Pass3ParentEvidence(**values)
     except (TypeError, ValueError) as exc:
-        _fail(
-            Pass4Status.COMPARISON_BLOCKED_BY_PASS3,
+        _block(
             Pass4ReasonCode.PARENT_TYPED_ARTIFACT_INCOHERENT,
             "parent evidence construction",
         )
@@ -2001,24 +1872,8 @@ def _drift_path(
         ),
         (
             "evidence.policy",
-            tuple(
-                discovery_raw["evidence"].get(field)
-                for field in (
-                    "evidence_level",
-                    "decision_field",
-                    "decision_semantics",
-                    "digest_contract_identity",
-                )
-            ),
-            tuple(
-                authoritative_raw["evidence"].get(field)
-                for field in (
-                    "evidence_level",
-                    "decision_field",
-                    "decision_semantics",
-                    "digest_contract_identity",
-                )
-            ),
+            tuple(map(discovery_raw["evidence"].get, _POLICY_FIELDS)),
+            tuple(map(authoritative_raw["evidence"].get, _POLICY_FIELDS)),
         ),
         (
             "pass2_evidence.reproduction_evidence_tier",
@@ -2064,11 +1919,7 @@ def _report_materialize(
     try:
         raw = report.materialize()
     except (MalformedRunReport, RecursionError, ValueError) as exc:
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.RUN_REPORT_BINDING_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.RUN_REPORT_BINDING_MISMATCH, slot)
         raise AssertionError from exc
     return raw
 
@@ -2092,68 +1943,36 @@ def _bind_source(
         or not role.startswith(expected_prefix)
         or len(role.encode("utf-8")) > MAX_IDENTIFIER_BYTES
     ):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.SOURCE_ROLE_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.SOURCE_ROLE_MISMATCH, slot)
     identity = trace.identity
     if identity.schema != SCHEMA or identity.kind != OUTER_TRACE_KIND:
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.TRACE_SHA_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.TRACE_SHA_MISMATCH, slot)
     if (
         report.identity.schema != SCHEMA
         or report.identity.kind != "run_report"
     ):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.RUN_REPORT_BINDING_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.RUN_REPORT_BINDING_MISMATCH, slot)
     if (
         report.identity.run_report_sha256
         != parent_value.get("run_report_sha256")
     ):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.RUN_REPORT_BINDING_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.RUN_REPORT_BINDING_MISMATCH, slot)
     if identity.trace_sha256 != parent_value.get("layer_trace_sha256"):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.TRACE_SHA_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.TRACE_SHA_MISMATCH, slot)
     report_raw = _report_materialize(report, slot)
     manifest = report_raw.get("manifest")
     if not isinstance(manifest, dict):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.SEMANTIC_MANIFEST_BINDING_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.SEMANTIC_MANIFEST_BINDING_MISMATCH, slot)
     try:
         manifest_sha = canonical_json_sha256(manifest)
     except (MalformedRunReport, RecursionError) as exc:
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.SEMANTIC_MANIFEST_BINDING_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.SEMANTIC_MANIFEST_BINDING_MISMATCH, slot)
         raise AssertionError from exc
     if (
         manifest_sha != identity.semantic_manifest_sha256
         or manifest_sha != parent_value.get("semantic_manifest_sha256")
     ):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.SEMANTIC_MANIFEST_BINDING_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.SEMANTIC_MANIFEST_BINDING_MISMATCH, slot)
     report_set_id = report_raw.get("artifact_set_id")
     trace_set_id = identity.artifact_set_id
     parent_set_id = parent_value.get("artifact_set_id")
@@ -2165,19 +1984,11 @@ def _bind_source(
         or report_set_id != trace_set_id
         or report_set_id != parent_set_id
     ):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.ARTIFACT_SET_BINDING_MISMATCH,
-            slot,
-        )
+        _unbound(Pass4ReasonCode.ARTIFACT_SET_BINDING_MISMATCH, slot)
     model = manifest.get("model")
     runtime = manifest.get("runtime")
     if not isinstance(model, dict) or not isinstance(runtime, dict):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
-            Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
-            f"{slot}.manifest",
-        )
+        _unbound(Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH, f"{slot}.manifest")
     for field in (
         "configured_context",
         "batch_size",
@@ -2187,8 +1998,7 @@ def _bind_source(
         if field in runtime:
             value = runtime[field]
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                _fail(
-                    Pass4Status.SOURCE_BINDING_INCONSISTENT,
+                _unbound(
                     Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
                     f"{slot}.manifest.runtime.{field}",
                 )
@@ -2199,8 +2009,7 @@ def _bind_source(
         "perf_per_token_enabled",
     ):
         if field in runtime and not isinstance(runtime[field], bool):
-            _fail(
-                Pass4Status.SOURCE_BINDING_INCONSISTENT,
+            _unbound(
                 Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
                 f"{slot}.manifest.runtime.{field}",
             )
@@ -2210,8 +2019,7 @@ def _bind_source(
         or not isinstance(prompt_count, int)
         or prompt_count < 0
     ):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
+        _unbound(
             Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
             f"{slot}.report.prompt_sequences[0].token_count",
         )
@@ -2227,8 +2035,7 @@ def _bind_source(
         or not precision
         or len(precision.encode("utf-8")) > MAX_IDENTIFIER_BYTES
     ):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
+        _unbound(
             Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
             f"{slot}.manifest.runtime.precision_path",
         )
@@ -2239,8 +2046,7 @@ def _bind_source(
         or layer_step != target_step
         or identity.runtime_checkpoint_step != target_step
     ):
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
+        _unbound(
             Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
             f"{slot}.manifest.runtime.layer_checkpoint_step",
         )
@@ -2262,8 +2068,7 @@ def _bind_source(
             and profile != DIAGNOSTIC_CAPTURE_PROFILE
         )
     if not valid_capture:
-        _fail(
-            Pass4Status.SOURCE_BINDING_INCONSISTENT,
+        _unbound(
             Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
             f"{slot}.manifest.runtime.capture",
         )
@@ -2282,6 +2087,32 @@ def _bind_source(
         report_raw,
         precision,
     )
+
+
+def _bind_generation(
+    parent_raw: dict[str, Any],
+    generation: str,
+    captures: dict[str, tuple[CanonicalRunReport, CanonicalLayerTrace]],
+) -> dict[str, _BoundSource]:
+    """Bind both sides of one generation, which must share a precision path."""
+    sources = {
+        side: _bind_source(
+            parent_raw,
+            side=side,
+            generation=generation,
+            report=report,
+            trace=trace,
+            selected_layer=_selected_layer(parent_raw),
+            target_step=_target_step(parent_raw),
+        )
+        for side, (report, trace) in captures.items()
+    }
+    if sources["reference"].precision_path != sources["candidate"].precision_path:
+        _unbound(
+            Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
+            f"{generation}.precision_path",
+        )
+    return sources
 
 
 def _prompt_token_count(raw: dict[str, Any]) -> tuple[Any, bool]:
@@ -2316,39 +2147,32 @@ def _cross_generation(
             left.trace_sha256 == right.trace_sha256
             or left.report_sha256 == right.report_sha256
         ):
-            _fail(
-                Pass4Status.SOURCE_BINDING_INCONSISTENT,
+            _unbound(
                 Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
                 f"{side}.generation_identity",
             )
-        for display, path in _CROSS_GENERATION_PATHS:
-            left_value, left_present = _at_path(left.manifest, path)
-            right_value, right_present = _at_path(right.manifest, path)
-            if not left_present and not right_present:
+        fields = [
+            (display, _at_path(left.manifest, path), _at_path(right.manifest, path))
+            for display, path in _CROSS_GENERATION_PATHS
+        ]
+        fields.append(
+            (
+                "report.prompt_sequences[0].token_count",
+                _prompt_token_count(left.report_raw),
+                _prompt_token_count(right.report_raw),
+            )
+        )
+        # Each value is paired with whether the field is present at all.
+        for display, left_field, right_field in fields:
+            if left_field != right_field:
+                return f"{side}.{display}"
+            if not left_field[1]:
                 warning = (
                     "pass4.warn.cross_generation_field_unavailable:"
                     f"{display}"
                 )
                 if warning not in warnings and len(warnings) < MAX_WARNINGS:
                     warnings.append(warning)
-                continue
-            if (
-                left_present != right_present
-                or left_value != right_value
-            ):
-                return f"{side}.{display}"
-        left_count, left_present = _prompt_token_count(left.report_raw)
-        right_count, right_present = _prompt_token_count(right.report_raw)
-        display = "report.prompt_sequences[0].token_count"
-        if not left_present and not right_present:
-            warning = (
-                "pass4.warn.cross_generation_field_unavailable:"
-                f"{display}"
-            )
-            if warning not in warnings and len(warnings) < MAX_WARNINGS:
-                warnings.append(warning)
-        elif left_present != right_present or left_count != right_count:
-            return f"{side}.{display}"
     return None
 
 
@@ -2513,38 +2337,8 @@ def bind_pass4_parent_inputs(
             diagnostic=exc.detail,
         )
 
-    gate3 = _gate3(
-        discovery_pass3,
-        authoritative_pass3,
-        discovery_raw,
-        authoritative_raw,
-    )
-    if gate3 is not None:
-        classification, status, reason, diagnostic = gate3
-        if classification == Pass3ParentClassification.COMPARISON_BLOCKED_BY_PASS3:
-            try:
-                return _parent_terminal(
-                    classification,
-                    status,
-                    reason,
-                    discovery_binding=discovery_binding,
-                    authoritative_binding=authoritative_binding,
-                    discovery_raw=discovery_raw,
-                    authoritative_raw=authoritative_raw,
-                    authoritative_result=authoritative_pass3,
-                    identities=identities,
-                    warnings=tuple(warnings),
-                    diagnostic=diagnostic or None,
-                )
-            except Pass4ParentInputError:
-                return _terminal(
-                    status,
-                    reason,
-                    identities=identities,
-                    warnings=tuple(warnings),
-                    diagnostic=diagnostic or None,
-                    authoritative_result=authoritative_pass3,
-                )
+    def keep_parent(classification, status, reason, diagnostic):
+        """End here, but keep the validated parent evidence in the outcome."""
         return _parent_terminal(
             classification,
             status,
@@ -2556,6 +2350,38 @@ def bind_pass4_parent_inputs(
             authoritative_result=authoritative_pass3,
             identities=identities,
             warnings=tuple(warnings),
+            diagnostic=diagnostic,
+        )
+
+    gate3 = _gate3(
+        discovery_pass3,
+        authoritative_pass3,
+        discovery_raw,
+        authoritative_raw,
+    )
+    if gate3 is not None:
+        classification, status, reason, diagnostic = gate3
+        if classification == Pass3ParentClassification.COMPARISON_BLOCKED_BY_PASS3:
+            try:
+                return keep_parent(
+                    classification,
+                    status,
+                    reason,
+                    diagnostic=diagnostic or None,
+                )
+            except Pass4ParentInputError:
+                return _terminal(
+                    status,
+                    reason,
+                    identities=identities,
+                    warnings=tuple(warnings),
+                    diagnostic=diagnostic or None,
+                    authoritative_result=authoritative_pass3,
+                )
+        return keep_parent(
+            classification,
+            status,
+            reason,
             diagnostic=diagnostic or None,
         )
 
@@ -2563,17 +2389,10 @@ def bind_pass4_parent_inputs(
         discovery_raw, authoritative_raw
     )
     if drift_reason is not None:
-        return _parent_terminal(
+        return keep_parent(
             Pass3ParentClassification.PARENT_REVALIDATION_INCONSISTENT,
             Pass4Status.PARENT_REVALIDATION_INCONSISTENT,
             drift_reason,
-            discovery_binding=discovery_binding,
-            authoritative_binding=authoritative_binding,
-            discovery_raw=discovery_raw,
-            authoritative_raw=authoritative_raw,
-            authoritative_result=authoritative_pass3,
-            identities=identities,
-            warnings=tuple(warnings),
             diagnostic=drift_detail,
         )
 
@@ -2587,85 +2406,38 @@ def bind_pass4_parent_inputs(
         cross_verified=True,
         eligible_localization=True,
     )
-    authoritative_layer = _selected_layer(authoritative_raw)
-    target_step = _target_step(authoritative_raw)
     try:
-        authoritative_sources = {
-            "reference": _bind_source(
-                authoritative_raw,
-                side="reference",
-                generation="pass3b",
-                report=authoritative_reference_report,
-                trace=authoritative_reference_trace,
-                selected_layer=authoritative_layer,
-                target_step=target_step,
-            ),
-            "candidate": _bind_source(
-                authoritative_raw,
-                side="candidate",
-                generation="pass3b",
-                report=authoritative_candidate_report,
-                trace=authoritative_candidate_trace,
-                selected_layer=authoritative_layer,
-                target_step=target_step,
-            ),
-        }
-        if (
-            authoritative_sources["reference"].precision_path
-            != authoritative_sources["candidate"].precision_path
-        ):
-            _fail(
-                Pass4Status.SOURCE_BINDING_INCONSISTENT,
-                Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
-                "pass3b.precision_path",
-            )
-        discovery_layer = _selected_layer(discovery_raw)
-        discovery_step = _target_step(discovery_raw)
-        discovery_sources = {
-            "reference": _bind_source(
-                discovery_raw,
-                side="reference",
-                generation="pass3a",
-                report=discovery_reference_report,
-                trace=discovery_reference_trace,
-                selected_layer=discovery_layer,
-                target_step=discovery_step,
-            ),
-            "candidate": _bind_source(
-                discovery_raw,
-                side="candidate",
-                generation="pass3a",
-                report=discovery_candidate_report,
-                trace=discovery_candidate_trace,
-                selected_layer=discovery_layer,
-                target_step=discovery_step,
-            ),
-        }
-        if (
-            discovery_sources["reference"].precision_path
-            != discovery_sources["candidate"].precision_path
-        ):
-            _fail(
-                Pass4Status.SOURCE_BINDING_INCONSISTENT,
-                Pass4ReasonCode.RUNTIME_CAPTURE_IDENTITY_MISMATCH,
-                "pass3a.precision_path",
-            )
+        authoritative_sources = _bind_generation(
+            authoritative_raw,
+            "pass3b",
+            {
+                "reference": (
+                    authoritative_reference_report,
+                    authoritative_reference_trace,
+                ),
+                "candidate": (
+                    authoritative_candidate_report,
+                    authoritative_candidate_trace,
+                ),
+            },
+        )
+        discovery_sources = _bind_generation(
+            discovery_raw,
+            "pass3a",
+            {
+                "reference": (discovery_reference_report, discovery_reference_trace),
+                "candidate": (discovery_candidate_report, discovery_candidate_trace),
+            },
+        )
         cross_detail = _cross_generation(
             discovery_sources, authoritative_sources, warnings
         )
     except Pass4ParentInputError as exc:
         if exc.status == Pass4Status.UNSUPPORTED_PARENT:
-            return _parent_terminal(
+            return keep_parent(
                 Pass3ParentClassification.UNSUPPORTED_PARENT,
                 Pass4Status.UNSUPPORTED_PARENT,
                 exc.reason,
-                discovery_binding=discovery_binding,
-                authoritative_binding=authoritative_binding,
-                discovery_raw=discovery_raw,
-                authoritative_raw=authoritative_raw,
-                authoritative_result=authoritative_pass3,
-                identities=identities,
-                warnings=tuple(warnings),
                 diagnostic=exc.detail,
             )
         return _terminal(
@@ -2678,17 +2450,10 @@ def bind_pass4_parent_inputs(
             authoritative_result=authoritative_pass3,
         )
     if cross_detail is not None:
-        return _parent_terminal(
+        return keep_parent(
             Pass3ParentClassification.PARENT_REVALIDATION_INCONSISTENT,
             Pass4Status.PARENT_REVALIDATION_INCONSISTENT,
             Pass4ReasonCode.DISCOVERY_REBOUND_SEMANTICS_CHANGED,
-            discovery_binding=discovery_binding,
-            authoritative_binding=authoritative_binding,
-            discovery_raw=discovery_raw,
-            authoritative_raw=authoritative_raw,
-            authoritative_result=authoritative_pass3,
-            identities=identities,
-            warnings=tuple(warnings),
             diagnostic=cross_detail,
         )
 
@@ -2711,8 +2476,8 @@ def bind_pass4_parent_inputs(
         eligible_parent,
         reference_binding,
         candidate_binding,
-        target_step,
-        authoritative_layer,
+        _target_step(authoritative_raw),
+        _selected_layer(authoritative_raw),
         MODEL_FAMILY,
         precision_path,
         identities,
