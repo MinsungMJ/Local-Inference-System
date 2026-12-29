@@ -55,6 +55,20 @@ def _contains_prohibited_key(value: Any, prohibited: set[str]) -> bool:
     return False
 
 
+def _without_omission_declarations(raw: dict[str, Any]) -> dict[str, Any]:
+    """Drop the manifest entries that say a kind of data was left out.
+
+    LIS writes ``manifest.retention_policy.raw_prompt_text = "omitted"`` in every
+    report. An entry with any other value stays, so it is still rejected.
+    """
+    manifest = raw.get("manifest")
+    policy = manifest.get("retention_policy") if isinstance(manifest, dict) else None
+    if not isinstance(policy, dict):
+        return raw
+    kept = {key: value for key, value in policy.items() if value != "omitted"}
+    return {**raw, "manifest": {**manifest, "retention_policy": kept}}
+
+
 def build_forced_prefix_metadata(
     pass1: Pass1Result,
     original: CanonicalRunReport,
@@ -222,7 +236,9 @@ def validate_forced_prefix_reproduction(
         "raw_prompt_text",
         "raw_generated_text",
     }
-    if _contains_prohibited_key(raw, prohibited):
+    if _contains_prohibited_key(
+        _without_omission_declarations(raw), prohibited
+    ):
         raise ForcedPrefixBindingError(
             "forced-prefix report retained prohibited data"
         )

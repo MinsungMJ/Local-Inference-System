@@ -184,6 +184,40 @@ class ForcedPrefixBindingTestCase(unittest.TestCase):
                         role="reference",
                     )
 
+    def test_only_an_omission_declaration_may_name_prohibited_text(self):
+        def declare(value):
+            def mutation(raw):
+                raw["manifest"]["retention_policy"] = {
+                    "absolute_paths": "omitted",
+                    "raw_prompt_text": value,
+                    "generated_text": "omitted",
+                }
+            return mutation
+
+        def validate(mutation):
+            validate_forced_prefix_reproduction(
+                self.pass1,
+                self.reference,
+                changed(self.reference_reproduction, mutation),
+                role="reference",
+            )
+
+        # LIS writes this declaration in every report.
+        validate(declare("omitted"))
+
+        def retained_in_report(raw):
+            declare("omitted")(raw)
+            raw["report"]["raw_prompt_text"] = "omitted"
+
+        for label, mutation in (
+            ("retained", declare("a prompt")),
+            ("nested", declare({"raw_prompt_text": "a prompt"})),
+            ("outside the declaration", retained_in_report),
+        ):
+            with self.subTest(label=label):
+                with self.assertRaises(ForcedPrefixBindingError):
+                    validate(mutation)
+
     def test_full_prefix_retention_is_rejected(self):
         prefix = list(self.pass1.prefix_for_reproduction.exact_token_ids)
 
