@@ -61,6 +61,97 @@ static lis_status write_safetensors_file(const char *path, const char *header,
     return LIS_STATUS_OK;
 }
 
+/* --- Allocation failures --- */
+
+/* The linker sends every malloc, realloc, and free of the loader here. */
+static struct {
+    size_t nth;   /* fail this allocation; 0 fails none */
+    size_t calls;
+    size_t live;  /* blocks allocated and not yet freed */
+} fault;
+
+static int fail_here(void)
+{
+    return fault.nth != 0 && ++fault.calls == fault.nth;
+}
+
+void *__real_malloc(size_t size);
+void *__real_realloc(void *ptr, size_t size);
+void __real_free(void *ptr);
+
+void *__wrap_malloc(size_t size)
+{
+    void *ptr = fail_here() ? NULL : __real_malloc(size);
+
+    if (ptr != NULL) ++fault.live;
+    return ptr;
+}
+
+void *__wrap_realloc(void *ptr, size_t size)
+{
+    const int is_new = ptr == NULL;
+    void *moved = fail_here() ? NULL : __real_realloc(ptr, size);
+
+    if (moved != NULL && is_new) ++fault.live;
+    return moved;
+}
+
+void __wrap_free(void *ptr)
+{
+    if (ptr != NULL) --fault.live;
+    __real_free(ptr);
+}
+
+/* Fail each allocation in turn: the load reports it and keeps no memory. */
+static void test_safetensors_allocation_failures(void)
+{
+    enum { MAX_ALLOCATIONS = 100 };
+    const char *path = "srcs/libs/test_alloc_failure.safetensors";
+    const char *header =
+        "{\"first\":{\"dtype\":\"F32\",\"shape\":[2],"
+        "\"data_offsets\":[0,8]},"
+        "\"second\":{\"dtype\":\"F32\",\"shape\":[2],"
+        "\"data_offsets\":[8,16]}}";
+    const unsigned char data[16] = { 0 };
+    const lis_model_source source = lis_model_source_from_path(path);
+    const size_t live_before = fault.live;
+    lis_status status = LIS_STATUS_NO_MEMORY;
+    size_t nth;
+
+    expect_status("write allocation failure file",
+                  write_safetensors_file(path, header, data, sizeof(data)),
+                  LIS_STATUS_OK);
+    for (nth = 1; nth <= MAX_ALLOCATIONS; ++nth) {
+        lis_loaded_model model = { 0 };
+        size_t calls;
+
+        fault.nth = nth;
+        fault.calls = 0;
+        status = lis_loader_load_safetensors(&source, &model);
+        calls = fault.calls;
+        fault.nth = 0;
+        if (calls < nth) {
+            /* The load needs fewer allocations, so nothing failed. */
+            expect_status("load without a failure", status, LIS_STATUS_OK);
+            expect_size("tensors without a failure", model.tensor_count, 2);
+            lis_loaded_model_destroy(&model);
+            expect_size("blocks after destroy", fault.live, live_before);
+            break;
+        }
+        expect_status("load with a failed allocation", status,
+                      LIS_STATUS_NO_MEMORY);
+        if (fault.live != live_before) {
+            fprintf(stderr, "allocation %zu failed: %zu block(s) leaked\n",
+                    nth, fault.live - live_before);
+            ++g_failures;
+            fault.live = live_before;
+        }
+    }
+    expect_size("found a load without a failure", nth <= MAX_ALLOCATIONS, 1);
+    expect_size("tried several failures", nth > 5, 1);
+    remove(path);
+}
+
 static void test_probe_and_load_safetensors(void)
 {
     const char *path = "srcs/libs/test_valid.safetensors";
@@ -1673,6 +1764,7 @@ int main(void)
     test_f32_payload_offsets();
     test_load_safetensors_precision_dtypes();
     test_malformed_and_unsupported_safetensors();
+    test_safetensors_allocation_failures();
     test_unsupported_pytorch_path();
     test_llama_config_parser();
     test_config_semantics();

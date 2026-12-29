@@ -375,12 +375,13 @@ static lis_status lis_parse_tensor_entry(lis_json_cursor *cursor,
     tensor.data_end = end;
     status = lis_tensor_view_from_borrowed(dtype, &shape, data_base + begin,
                                            end - begin, &tensor.view);
+    if (status == LIS_STATUS_OK) {
+        status = lis_loaded_model_push_tensor(model, &tensor);
+    }
     if (status != LIS_STATUS_OK) {
         free(tensor.name);
-        return status;
     }
-
-    return lis_loaded_model_push_tensor(model, &tensor);
+    return status;
 }
 
 static uint64_t lis_read_u64_le(const unsigned char bytes[8])

@@ -223,6 +223,7 @@ $(LINK_CONFIG): FORCE | $(BUILD_DIR)
 		$(call shell_quote,CC=$(CC)) $(call shell_quote,LDFLAGS=$(LDFLAGS)) \
 		$(call shell_quote,LDLIBS=$(LDLIBS)) $(call shell_quote,SIMD=$(SIMD)) \
 		$(call shell_quote,OBJS=$(OBJS)) \
+		$(call shell_quote,LOADER_TEST_WRAPS=$(LOADER_TEST_WRAPS)) \
 		$(call shell_quote,THREAD_TEST_WRAPS=$(THREAD_TEST_WRAPS)) \
 		$(call shell_quote,DRIVER_TEST_WRAPS=$(DRIVER_TEST_WRAPS)) \
 		$(call shell_quote,GOLDEN_TEST_WRAPS=$(GOLDEN_TEST_WRAPS)))
@@ -248,8 +249,10 @@ $(BIN_PROVENANCE): $(BIN) $(COMPILE_CONFIG) $(LINK_CONFIG) $(SOURCE_REVISION) $(
 $(TEST_BIN): $(TEST_OBJS) $(CORE_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_OBJS) $(CORE_OBJS) $(LDLIBS) -o $@
 
+# Inject allocation failures only into the loader test executable.
+LOADER_TEST_WRAPS := malloc realloc free
 $(TEST_LOADER_BIN): $(TEST_LOADER_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(LINK_CONFIG) | $(BUILD_DIR)
-	$(CC) $(LDFLAGS) $(TEST_LOADER_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(LDLIBS) -o $@
+	$(CC) $(LDFLAGS) $(foreach fn,$(LOADER_TEST_WRAPS),-Wl,--wrap=$(fn)) $(TEST_LOADER_OBJS) $(CORE_OBJS) $(LOADER_OBJS) $(LDLIBS) -o $@
 
 $(TEST_BACKEND_BIN): $(TEST_BACKEND_OBJS) $(CORE_OBJS) $(BACKEND_OBJS) $(OBJ_DIR)/srcs/runtime/thread_pool.o $(LINK_CONFIG) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) $(TEST_BACKEND_OBJS) $(CORE_OBJS) $(BACKEND_OBJS) $(OBJ_DIR)/srcs/runtime/thread_pool.o $(LDLIBS) -lm -lpthread -o $@
