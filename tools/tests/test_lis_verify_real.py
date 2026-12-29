@@ -3,16 +3,21 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from lis_verify.execution import ExecutionResult
-from lis_verify.orchestrator import CommandRequest
+from lis_verify.orchestrator import AcceptanceManifest, CommandRequest
 from lis_verify.product_contract import CustomerVerdict, StageState
 from lis_verify.real import run_real
+from lis_verify.real_execution import RealExecutionError
+from lis_verify.real_pipeline import _validate_acceptance_candidate
 from lis_verify.provenance import sidecar_path
 from tools.tests.real_execution_test_support import (
     SeededMismatchExecutor,
+    write_dense_llama,
     write_fake_binary,
     write_tiny_llama,
 )
@@ -20,6 +25,15 @@ from tools.tests.real_execution_test_support import (
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "srcs" / "libs" / "lis"
+CROSS_BACKEND_NOT_APPLICABLE = json.loads(
+    (
+        ROOT
+        / "tools"
+        / "test_fixtures"
+        / "lis_verify_contract"
+        / "stage_state_transitions_v1.json"
+    ).read_text(encoding="utf-8")
+)["cross_backend_mismatch_not_applicable"]
 
 
 class TimeoutExecutor:
@@ -333,6 +347,140 @@ class TestRealAdapter(unittest.TestCase):
             raw["localization"]["intra_layer_suspect_interval"],
             "(rope_key_output, attention_scores]",
         )
+
+    def _assert_regression_without_layer(self, fake, result):
+        """A proven token mismatch, reproduced, with no layer named."""
+        self.assertEqual(fake.calls, 4)
+        self.assertEqual(fake.intra_calls, 0)
+        self.assertEqual(result.report.verdict, CustomerVerdict.REGRESSION)
+        self.assertEqual(result.exit_code, 4)
+        raw = result.report.to_dict()
+        self.assertEqual(raw["reason_codes"], ["selected_token_mismatch"])
+        self.assertEqual(
+            raw["token_comparison"]["first_mismatch"],
+            {
+                "generated_token_step": 2,
+                "reference_token_id": 0,
+                "candidate_token_id": 1,
+            },
+        )
+        states = {stage["name"]: stage for stage in raw["stages"]}
+        self.assertEqual(
+            states["pass2_prefix_policy_reproduction"]["state"], "executed"
+        )
+        for name in CROSS_BACKEND_NOT_APPLICABLE:
+            self.assertEqual(states[name]["state"], "not_applicable", name)
+            self.assertIn("different backends", states[name]["reason"])
+        self.assertEqual(
+            raw["localization"],
+            {"layer_suspect_interval": None, "intra_layer_suspect_interval": None},
+        )
+        self.assertEqual(raw["coverage"]["common_layers"], [])
+        self.assertEqual(raw["evidence"]["ceiling"], "token_localization_only")
+        self.assertIn("reference and avx2", " ".join(raw["warnings"]))
+
+    @unittest.skipUnless(built_binary_available(), "built LIS binary required")
+    def test_backend_mismatch_keeps_the_regression_and_names_no_layer(self):
+        fake = SeededMismatchExecutor(candidate_backend="avx2", by_environment=True)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = run_real(
+                CommandRequest(
+                    mode="backend",
+                    model=write_tiny_llama(root / "model", layers=12),
+                    output_root=root / "verify",
+                ),
+                executor=fake,
+            )
+        self._assert_regression_without_layer(fake, result)
+
+    def test_runtime_mismatch_across_backends_names_no_layer(self):
+        """The run reports decide, not the command name."""
+        fake = SeededMismatchExecutor(candidate_backend="avx2")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = run_real(
+                CommandRequest(
+                    mode="runtime",
+                    model=write_tiny_llama(root / "model", layers=12),
+                    reference_bin=write_fake_binary(root / "reference-lis", "reference"),
+                    candidate_bin=write_fake_binary(root / "candidate-lis", "candidate"),
+                    output_root=root / "verify",
+                ),
+                executor=fake,
+            )
+        self._assert_regression_without_layer(fake, result)
+
+    def test_runtime_mismatch_on_one_optimized_backend_is_still_localized(self):
+        fake = SeededMismatchExecutor(
+            reference_backend="avx2", candidate_backend="avx2"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = run_real(
+                CommandRequest(
+                    mode="runtime",
+                    model=write_tiny_llama(root / "model", layers=12),
+                    reference_bin=write_fake_binary(root / "reference-lis", "reference"),
+                    candidate_bin=write_fake_binary(root / "candidate-lis", "candidate"),
+                    output_root=root / "verify",
+                ),
+                executor=fake,
+            )
+        self.assertEqual(fake.calls, 8)
+        self.assertEqual(
+            result.report.to_dict()["localization"]["layer_suspect_interval"],
+            "(0, 4]",
+        )
+
+    @unittest.skipUnless(built_binary_available(), "built LIS binary required")
+    def test_correct_backends_agree_on_tokens_but_not_on_layer_digests(self):
+        """Why a digest mismatch between backends does not locate a fault."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            model = write_dense_llama(root / "model")
+            (root / "tokens.txt").write_text("1 5 3\n", encoding="ascii")
+            observed = []
+            for environment in ({"LIS_SIMD": "0"}, {}):
+                report_path = root / f"report-{len(observed)}.json"
+                trace_path = root / f"trace-{len(observed)}.json"
+                subprocess.run(
+                    [
+                        BINARY, "--model", model, "--config", model / "config.json",
+                        "--tokens", root / "tokens.txt", "--context", "32",
+                        "--batch", "1", "--generate", "8", "--threads", "1",
+                        "--layer-checkpoints", "1",
+                        "--layer-trace-json", trace_path,
+                        "--report-json", report_path,
+                    ],
+                    env={"PATH": os.defpath, **environment},
+                    capture_output=True,
+                    check=True,
+                    timeout=60,
+                )
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+                trace = json.loads(trace_path.read_text(encoding="utf-8"))
+                observed.append(
+                    (
+                        report["manifest"]["backend"]["name"],
+                        report["report"]["selected_token_ids"],
+                        {
+                            entry["layer_index"]: entry["digest"]["value"]
+                            for entry in trace["layer_trace"]
+                            if "digest" in entry
+                        },
+                    )
+                )
+        (reference, reference_tokens, reference_digests) = observed[0]
+        (optimized, optimized_tokens, optimized_digests) = observed[1]
+        self.assertEqual(reference, "reference")
+        if optimized == "reference":
+            self.skipTest("this build or CPU has no optimized backend")
+        self.assertEqual(reference_tokens, optimized_tokens)
+        self.assertEqual(set(reference_digests), {0, 1, 2})
+        self.assertEqual(set(optimized_digests), {0, 1, 2})
+        for layer, digest in reference_digests.items():
+            self.assertNotEqual(digest, optimized_digests[layer], layer)
 
     def test_step_zero_mismatch_uses_independent_reruns_without_forced_prefix(self):
         fake = StepZeroMismatchExecutor()
