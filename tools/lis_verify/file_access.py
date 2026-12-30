@@ -65,6 +65,8 @@ def open_regular_file(
     symlink; use ``require_no_symlink`` to check the whole path.
     """
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    # A FIFO in place of an artifact must not block open before the type check.
+    flags |= getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError as exc:
