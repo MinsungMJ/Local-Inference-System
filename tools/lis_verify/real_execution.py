@@ -10,6 +10,7 @@ import shutil
 import stat
 from typing import Any, Mapping, Sequence
 
+from .decode_trace import DecodeTrace, parse_decode_trace
 from .execution import BoundedExecutor, ExecutionResult
 from .file_access import (
     FileRejected,
@@ -36,6 +37,7 @@ from .provenance import (
 
 
 MAX_RUN_REPORT_BYTES = 4 * 1024 * 1024
+MAX_DECODE_TRACE_BYTES = 64 * 1024
 MAX_LAYER_TRACE_BYTES = 16 * 1024 * 1024
 
 
@@ -65,6 +67,7 @@ class RunCapture:
     report: CanonicalRunReport
     layer_trace: CanonicalLayerTrace | None
     execution: ExecutionResult
+    decode_trace: DecodeTrace | None = None
 
 
 def _digest(value: Any) -> str:
@@ -152,16 +155,17 @@ def _write_private(path: Path, data: bytes) -> None:
         os.close(fd)
 
 
-def _read_runtime_output(path: Path, maximum: int) -> bytes:
+def _read_runtime_output(path: Path, maximum: int, *, private: bool = False) -> bytes:
     if maximum <= 0 or maximum > MAX_IN_MEMORY_ARTIFACT_BYTES:
         raise ValueError("runtime artifact bound is invalid")
     try:
-        return read_regular_file(path, maximum)
+        return read_regular_file(path, maximum, private=private)
     except FileRejected as exc:
         raise RealExecutionError(
             exc.explain(
                 {
                     Rejection.NOT_REGULAR: "runtime artifact is not a regular file",
+                    Rejection.NOT_PRIVATE: "runtime artifact is not private",
                     Rejection.WRONG_OWNER: "runtime artifact owner is invalid",
                     Rejection.CHANGED: "runtime artifact changed while reading",
                     Rejection.TOO_LARGE: "runtime artifact exceeds its byte bound",
@@ -258,13 +262,7 @@ class RealLISExecutor:
 
     @property
     def input_sha256(self) -> str:
-        return _digest(
-            {
-                "domain": "lis.verify.direct_token_input/v1",
-                "profile_id": self.profile.profile_id,
-                "token_ids": list(self.profile.direct_token_ids),
-            }
-        )
+        return self.profile.input_sha256
 
     def _validate_frozen_inputs(self, binary: ResolvedBinary) -> None:
         try:
@@ -290,6 +288,7 @@ class RealLISExecutor:
         binary: ResolvedBinary,
         *,
         role: str,
+        capture_scores: bool = False,
         environment: Mapping[str, str] | None = None,
         expected_backend: str | None = None,
         expected_binary_fingerprint: str | None = None,
@@ -302,6 +301,7 @@ class RealLISExecutor:
         self._sequence += 1
         stem = f"{self._sequence:02d}-{role}"
         report_path = self.runtime_dir / f"{stem}-report.json"
+        trace_path = self.runtime_dir / f"{stem}-decode.json"
         layer_path = self.runtime_dir / f"{stem}-layer.json"
         argv = [
             os.fspath(binary.path),
@@ -322,6 +322,10 @@ class RealLISExecutor:
             "--report-json",
             os.fspath(report_path),
         ]
+        if capture_scores:
+            # LIS opens this file for truncation. Set mode 0600 before it writes.
+            _write_private(trace_path, b"")
+            argv.extend(["--trace-json", os.fspath(trace_path)])
         if checkpoint_step is not None:
             argv.extend(
                 [
@@ -355,12 +359,29 @@ class RealLISExecutor:
         }
         if environment is not None:
             child_env.update(environment)
-        result = self.executor.run(
-            argv,
-            cwd=self.runtime_dir,
-            environment=child_env,
-            timeout_seconds=self.timeout_seconds,
-        )
+        trace_data = None
+        try:
+            result = self.executor.run(
+                argv,
+                cwd=self.runtime_dir,
+                environment=child_env,
+                timeout_seconds=self.timeout_seconds,
+            )
+            if capture_scores and result.ok:
+                try:
+                    trace_data = _read_runtime_output(
+                        trace_path, MAX_DECODE_TRACE_BYTES, private=True
+                    )
+                except (RealExecutionError, OSError):
+                    # Pass 1 can still prove a mismatch from the run reports.
+                    trace_data = None
+        finally:
+            if capture_scores:
+                try:
+                    trace_path.unlink(missing_ok=True)
+                except IsADirectoryError:
+                    # No trace file exists. Workspace cleanup owns directories.
+                    pass
         if not result.ok:
             classification = (
                 "inconclusive"
@@ -394,6 +415,14 @@ class RealLISExecutor:
                 "LIS reused an artifact set across independent executions"
             )
         self._seen_artifact_sets.add(artifact_set_id)
+        decode_trace = None
+        if trace_data is not None:
+            try:
+                decode_trace = parse_decode_trace(trace_data, report, self.model.vocab_size)
+            except (ValueError, OverflowError, RecursionError):
+                # Treat invalid scores like a missing trace. Never publish parser
+                # details, which can contain private trace values.
+                decode_trace = None
         layer_trace = None
         if checkpoint_step is not None:
             try:
@@ -402,7 +431,7 @@ class RealLISExecutor:
                 )
             except (UnicodeError, ValueError) as exc:
                 raise RealExecutionError("LIS emitted a malformed layer trace") from exc
-        return RunCapture(report, layer_trace, result)
+        return RunCapture(report, layer_trace, result, decode_trace)
 
 
 def role_identity(

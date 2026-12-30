@@ -17,11 +17,17 @@ confirmatory verdicts are not implemented.
 | Entry points | `lis-verify demo`, `backend`, and `runtime`; `make verify-diff` | On request |
 | Pass 0 | Checks that the two runs are comparable | Always |
 | Pass 1 | Finds the first different selected token | Always |
+| Product verdict for equal tokens | Compares ordered top-five IDs and raw scores exactly on the same backend | Real runs with equal tokens |
 | Pass 2 | Reproduces that mismatch in two new runs | The tokens differ |
 | Pass 3A, recapture, Pass 3B | Finds the first Llama layer whose recorded output differs, then confirms it in new runs | The mismatch was reproduced and both runs used the same backend |
 | Pass 4 | Narrows the difference to a stage inside that layer | Pass 3B confirmed a layer |
 
-If the two runs used different backends, the workflow stops after Pass 2 and
+With equal tokens, a missing or invalid decode trace yields `HARNESS_ERROR`.
+With two valid traces, equal tokens yield `PASS` unless the ordered top five
+differ on the same backend. That difference yields `INCONCLUSIVE` (exit 3)
+for review. Across backends the report states that scores were not compared.
+
+If tokens differ across backends, the workflow stops after Pass 2 and
 names no layer. Pass 3 and Pass 4 compare exact bits, and correct backends round
 differently, so the first layer would be reported wherever the fault is. See
 [section 6 of the product contract](lis_verify_contract.md#6-stage-state).

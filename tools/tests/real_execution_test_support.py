@@ -9,6 +9,7 @@ import random
 import struct
 
 from lis_verify.execution import ExecutionResult
+from lis_verify.model_profile import DIRECT_TOKEN_IDS
 from lis_verify.provenance import (
     build_provenance,
     sidecar_path,
@@ -57,7 +58,8 @@ def write_tiny_llama(directory: Path, *, layers: int = 1) -> Path:
         offset += size
         values.extend(data)
 
-    add("model.embed_tokens.weight", [3, 1], [1.0, 2.0, 3.0])
+    vocab = 64
+    add("model.embed_tokens.weight", [vocab, 1], [1.0, 2.0, 3.0] + [1.0] * (vocab - 3))
     for layer in range(layers):
         prefix = f"model.layers.{layer}"
         for suffix in (
@@ -73,7 +75,7 @@ def write_tiny_llama(directory: Path, *, layers: int = 1) -> Path:
         add(f"{prefix}.input_layernorm.weight", [1], [1.0])
         add(f"{prefix}.post_attention_layernorm.weight", [1], [1.0])
     add("model.norm.weight", [1], [1.0])
-    add("lm_head.weight", [3, 1], [0.9, 0.2, 0.1])
+    add("lm_head.weight", [vocab, 1], [0.9, 0.2, 0.1] + [0.0] * (vocab - 3))
     header = json.dumps(
         tensors,
         ensure_ascii=False,
@@ -95,7 +97,7 @@ def write_tiny_llama(directory: Path, *, layers: int = 1) -> Path:
         "num_key_value_heads": 1,
         "rope_theta": 10000.0,
         "torch_dtype": "float32",
-        "vocab_size": 3,
+        "vocab_size": vocab,
     }
     (directory / "config.json").write_text(
         json.dumps(config, separators=(",", ":"), sort_keys=True),
@@ -127,7 +129,7 @@ def write_dense_llama(directory: Path, *, layers: int = 3) -> Path:
     Scalar and AVX2 kernels add in a different order, so this model gives them
     different intermediate bits. ``write_tiny_llama`` cannot: it is one wide.
     """
-    hidden, heads, kv_heads, head_dim, intermediate, vocab = 24, 6, 2, 4, 20, 11
+    hidden, heads, kv_heads, head_dim, intermediate, vocab = 24, 6, 2, 4, 20, 64
     shapes: dict[str, tuple[int, ...]] = {
         "model.embed_tokens.weight": (vocab, hidden),
         "model.norm.weight": (hidden,),
@@ -243,6 +245,46 @@ def _manifest(
     }
 
 
+def _decode_trace(report: dict) -> dict:
+    manifest = {**report["manifest"], "runtime": dict(report["manifest"]["runtime"])}
+    for key in ("layer_checkpoints_enabled", "layer_checkpoint_step", "perf_per_token_enabled"):
+        del manifest["runtime"][key]
+    steps = []
+    for index, token in enumerate(report["report"]["selected_token_ids"]):
+        steps.append({
+            "step": index,
+            "phase": "first_decode" if index == 0 else "decode",
+            "selected_token_id": token,
+            "raw_score_selected": 5.0,
+            "adjusted_score_selected": 5.0,
+            "runner_up_token_id": 51,
+            "runner_up_adjusted_score": 4.0,
+            "decision_margin": 1.0,
+            "structural_suppression_affected": False,
+            "repetition_penalty_changed_selection": False,
+            "selected_token_penalized": False,
+            "suppressed_token_count": 0,
+            "penalized_token_count": 0,
+            "decision_class": "greedy",
+            "topk": [
+                {
+                    "token_id": candidate,
+                    "raw_score": 5.0 - rank,
+                    "adjusted_score": 5.0 - rank,
+                    "is_selected": rank == 0,
+                }
+                for rank, candidate in enumerate((token, 51, 52, 53, 54))
+            ],
+        })
+    return {
+        "schema": report["schema"],
+        "kind": "decode_trace",
+        "artifact_set_id": report["artifact_set_id"],
+        "manifest": manifest,
+        "decode_trace": steps,
+    }
+
+
 def _coordinate(step: int, layer: int, ordinal: int) -> dict:
     return {
         "runtime_checkpoint_step": step,
@@ -328,7 +370,7 @@ def _layer_trace(
         "layer_trace": entries,
     }
     if intra is not None:
-        token_position = checkpoint
+        token_position = len(DIRECT_TOKEN_IDS) - 1 + checkpoint
         coordinates = [
             {
                 "runtime_checkpoint_step": checkpoint,
@@ -426,6 +468,12 @@ class SeededMismatchExecutor:
         self.by_environment = by_environment
 
     @staticmethod
+    def _selected_tokens(candidate: bool, forced: bool) -> list[int]:
+        if forced:
+            return [1 if candidate else 0]
+        return [0, 1, 1 if candidate else 0, 2, 0, 1, 2, 0]
+
+    @staticmethod
     def _option(argv, name: str) -> str | None:
         try:
             return argv[argv.index(name) + 1]
@@ -453,10 +501,7 @@ class SeededMismatchExecutor:
             same_binary=self.by_environment,
         )
         binding_path = self._option(argv, "--forced-prefix-binding-json")
-        if binding_path is None:
-            selected = [0, 1, 1 if candidate else 0, 2, 0, 1, 2, 0]
-        else:
-            selected = [1 if candidate else 0]
+        selected = self._selected_tokens(candidate, binding_path is not None)
         report = {
             "schema": "lis.execution_artifact/v1",
             "kind": "run_report",
@@ -465,7 +510,7 @@ class SeededMismatchExecutor:
             "report": {
                 "execution_status": "ok",
                 "stop_reason": "decode_limit",
-                "prompt_sequences": [{"token_count": 1}],
+                "prompt_sequences": [{"token_count": len(DIRECT_TOKEN_IDS)}],
                 "selected_token_count": len(selected),
                 "selected_token_ids": selected,
             },
@@ -476,6 +521,9 @@ class SeededMismatchExecutor:
             json.dumps(report, separators=(",", ":"), sort_keys=True),
             encoding="utf-8",
         )
+        trace_path = self._option(argv, "--trace-json")
+        if trace_path is not None:
+            Path(trace_path).write_text(json.dumps(_decode_trace(report)), encoding="utf-8")
         if checkpoint is not None:
             layer_path = Path(self._option(argv, "--layer-trace-json"))
             layer_path.write_text(

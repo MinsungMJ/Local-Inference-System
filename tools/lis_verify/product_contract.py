@@ -268,7 +268,7 @@ PASS_STATUS_ACTIONS: dict[str, dict[str, tuple[str, str]]] = {
     },
     "pass1": {
         "comparison_blocked_by_pass0": ("inherit", "pass0_calibration"),
-        "token_equivalent_on_observed_range": ("stop", "PASS"),
+        "token_equivalent_on_observed_range": ("stop", "equal_token_score_policy"),
         "first_mismatch_found": (
             "continue",
             "pass2_prefix_policy_reproduction",
@@ -422,6 +422,21 @@ PASS0_BLOCK_REASON_VERDICTS = {
     "prompt_token_identity_unverified": CustomerVerdict.INCONCLUSIVE,
 }
 
+# 2026-12-30 amendment. Only the original real runs supply decode traces.
+TOP_K = 5
+EQUAL_TOKEN_SCORE_VERDICTS = {
+    "top5_scores_equal": CustomerVerdict.PASS,
+    "top5_scores_differ": CustomerVerdict.INCONCLUSIVE,
+    "scores_not_compared_different_backends": CustomerVerdict.PASS,
+}
+SCORES_NOT_COMPARED_WARNING = (
+    "Scores were not compared because the runs used different backends."
+)
+INVALID_TRACE_WARNING = (
+    "The {role} run's decode trace is missing or invalid. "
+    "A non-finite score can also invalidate the trace."
+)
+
 PASS3_ROLE_TRANSITIONS = {
     "pass3a_discovery": "bounded_recapture",
     "pass3b_authoritative_localization": "pass4_intra_layer_localization",
@@ -504,6 +519,10 @@ LEDGER_PAYLOAD_FIELDS = {
 PROHIBITED_REPORT_KEYS = frozenset(
     {
         "raw_tensor_values",
+        "decode_trace",
+        "topk",
+        "raw_score",
+        "adjusted_score",
         "raw_prompt_text",
         "raw_generated_text",
         "model_path",
@@ -881,6 +900,43 @@ def _validate_token_comparison(raw: Any) -> None:
         raise ValueError("non-mismatch token result cannot carry first_mismatch")
 
 
+def score_difference_warning(step: int) -> str:
+    return f"Top-5 candidates or raw scores first differ at generated step {step}."
+
+
+def _validate_score_policy(report: dict, verdict: CustomerVerdict) -> None:
+    mode = report["command"]["mode"]
+    tokens = report["token_comparison"]
+    reasons = set(report["reason_codes"]).intersection(EQUAL_TOKEN_SCORE_VERDICTS)
+    if mode == "demo" or tokens["status"] != "equal":
+        if reasons:
+            raise ValueError("score decisions require equal tokens from real runs")
+        return
+    if not reasons and verdict != CustomerVerdict.PASS:
+        # A failure can occur after token comparison but before a score decision.
+        return
+    if len(reasons) != 1 or "selected_tokens_equal" not in report["reason_codes"]:
+        raise ValueError("a real PASS or score result requires one explicit score decision")
+    count = tokens["reference_observed_count"]
+    if (
+        count != tokens["candidate_observed_count"]
+        or not 0 < count <= CLI_DEFAULTS["generation_limit"]
+    ):
+        raise ValueError("equal tokens require a common observed range")
+    reason = reasons.pop()
+    if EQUAL_TOKEN_SCORE_VERDICTS[reason] != verdict:
+        raise ValueError("score decision contradicts the verdict")
+    if reason == "scores_not_compared_different_backends":
+        if SCORES_NOT_COMPARED_WARNING not in report["warnings"]:
+            raise ValueError("a skipped score comparison requires a warning")
+    elif mode == "backend":
+        raise ValueError("backend mode cannot compare scores")
+    if reason == "top5_scores_differ":
+        warnings = set(report["warnings"])
+        if sum(score_difference_warning(step) in warnings for step in range(count)) != 1:
+            raise ValueError("a score difference requires the first differing step")
+
+
 def _validate_coverage(raw: Any) -> None:
     value = _require_exact_keys(
         raw,
@@ -1098,6 +1154,7 @@ def validate_report(raw: Any) -> None:
         maximum_items=MAX_WARNINGS,
         maximum_bytes=MAX_DETAIL_BYTES,
     )
+    _validate_score_policy(value, verdict)
 
     cleanup = _require_exact_keys(
         value["cleanup"],

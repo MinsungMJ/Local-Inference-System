@@ -4,6 +4,7 @@ from pathlib import Path
 import unittest
 
 from lis_verify.model import CalibrationReasonCode
+from lis_verify.model_profile import load_model_profile
 from lis_verify.product_contract import (
     AggregationAction,
     CANONICAL_STAGES,
@@ -16,9 +17,11 @@ from lis_verify.product_contract import (
     CustomerVerdict,
     DEFAULT_STAGE_TIMEOUT_SECONDS,
     DEFAULT_EXIT_CODES,
+    EQUAL_TOKEN_SCORE_VERDICTS,
     EVIDENCE_NONCLAIMS,
     ExecutionPolicy,
     IDENTITY_FIELDS,
+    INVALID_TRACE_WARNING,
     KIND,
     LedgerEvent,
     LEDGER_PAYLOAD_FIELDS,
@@ -39,21 +42,25 @@ from lis_verify.product_contract import (
     MAX_WARNINGS,
     PASS0_BLOCK_REASON_VERDICTS,
     PASS3_ROLE_TRANSITIONS,
+    PASS_STATUS_ACTIONS,
     REPORT_TOP_LEVEL_FIELDS,
     REPORT_VERSION,
     REQUIRE_SUPPORTED_EXIT_CODES,
     ResidueStatus,
     SCHEMA,
+    SCORES_NOT_COMPARED_WARNING,
     SIGNAL_EXIT_CODES,
     STAGE_DEPENDENCIES,
     StageState,
     TERMINATION_GRACE_SECONDS,
+    TOP_K,
     WorkflowClassification,
     canonical_json_bytes,
     expected_exit_code,
     runtime_status_values,
     validate_status_mapping,
     validate_ledger_events,
+    validate_report,
 )
 from lis_verify.report_mapping import BLOCK_REASON_TO_REPORT_REASON_CODE
 
@@ -174,6 +181,65 @@ class TestProductContractIdentity(unittest.TestCase):
         self.assertEqual(self.contract["cli_defaults"], CLI_DEFAULTS)
         for mode in self.contract["cli_modes"].values():
             self.assertTrue(mode["offline"])
+
+    def test_equal_token_score_amendment_matches_frozen_policy(self):
+        profile = load_model_profile()
+        self.assertEqual(
+            PASS_STATUS_ACTIONS["pass1"]["token_equivalent_on_observed_range"],
+            ("stop", "equal_token_score_policy"),
+        )
+        self.assertEqual(self.contract["equal_token_score_policy"], {
+            "amended": "2026-12-30",
+            "profile_id": profile.profile_id,
+            "prompt_token_count": len(profile.direct_token_ids),
+            "top_k": TOP_K,
+            "comparison": "ordered_token_id_and_raw_score_exact",
+            "invalid_trace_verdicts": {
+                "equal": CustomerVerdict.HARNESS_ERROR.value,
+                "mismatch": CustomerVerdict.REGRESSION.value,
+            },
+            "invalid_trace_preserves_localization": True,
+            "invalid_trace_warning": INVALID_TRACE_WARNING,
+            "pass_requires_score_decision": True,
+            "failure_without_score_decision_allowed": True,
+            "debug_retain_decode_trace": False,
+            "reason_verdicts": {
+                reason: verdict.value for reason, verdict in EQUAL_TOKEN_SCORE_VERDICTS.items()
+            },
+            "different_backends_warning": SCORES_NOT_COMPARED_WARNING,
+            "numeric_confirmation": "not_performed",
+            "publish_candidates": False,
+        })
+
+    def test_real_pass_requires_a_consistent_score_decision(self):
+        raw = load("report_examples/pass.json")
+        raw["command"]["mode"] = "backend"
+        with self.assertRaisesRegex(ValueError, "explicit score decision"):
+            validate_report(raw)
+        raw["reason_codes"].append("top5_scores_differ")
+        with self.assertRaisesRegex(ValueError, "contradicts"):
+            validate_report(raw)
+        raw["reason_codes"][-1] = "top5_scores_equal"
+        with self.assertRaisesRegex(ValueError, "backend mode"):
+            validate_report(raw)
+        raw["reason_codes"][-1] = "scores_not_compared_different_backends"
+        with self.assertRaisesRegex(ValueError, "warning"):
+            validate_report(raw)
+        raw["warnings"] = [SCORES_NOT_COMPARED_WARNING]
+        validate_report(raw)
+        raw["reason_codes"].append("top5_scores_equal")
+        with self.assertRaisesRegex(ValueError, "one explicit score decision"):
+            validate_report(raw)
+
+    def test_failure_after_equal_tokens_can_omit_but_not_contradict_score_decision(self):
+        raw = load("report_examples/harness_error.json")
+        raw["token_comparison"] = load("report_examples/pass.json")["token_comparison"]
+        validate_report(raw)
+        for reason in EQUAL_TOKEN_SCORE_VERDICTS:
+            with self.subTest(reason=reason):
+                raw["reason_codes"] = ["selected_tokens_equal", reason]
+                with self.assertRaisesRegex(ValueError, "contradicts"):
+                    validate_report(raw)
 
     def test_core_evidence_limits_are_all_fail_closed(self):
         limits = self.contract["core_v1_limits"]

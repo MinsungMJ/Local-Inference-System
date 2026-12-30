@@ -14,7 +14,7 @@ from lis_verify.ci_gate import (
 from lis_verify.demo import run_demo
 from lis_verify.golden import load_manifest
 from lis_verify.orchestrator import CommandRequest
-from lis_verify.product_contract import CustomerVerdict
+from lis_verify.product_contract import CustomerVerdict, SCORES_NOT_COMPARED_WARNING
 from lis_verify.report_model import VerificationReport
 from tools.tests.lis_verify_product_spine_test_support import load_example
 
@@ -58,6 +58,8 @@ class TestCIGate(unittest.TestCase):
         raw = load_example("pass")
         raw["command"]["mode"] = "backend"
         raw["command"]["require_supported"] = True
+        raw["reason_codes"].append("scores_not_compared_different_backends")
+        raw["warnings"].append(SCORES_NOT_COMPARED_WARNING)
         raw["policy_result"]["policy"] = "require_supported"
         files = {entry["path"]: entry["sha256"] for entry in golden["files"]}
         shared = {
@@ -79,6 +81,11 @@ class TestCIGate(unittest.TestCase):
         )
         report = VerificationReport.from_dict(raw)
         validate_golden_report(report, manifest)
+
+        short = copy.deepcopy(raw)
+        short["token_comparison"].update(reference_observed_count=7, candidate_observed_count=7)
+        with self.assertRaisesRegex(CIGateError, "full equal"):
+            validate_golden_report(VerificationReport.from_dict(short), manifest)
 
         fallback = copy.deepcopy(raw)
         fallback["identities"]["candidate"]["backend_sha256"] = fallback[

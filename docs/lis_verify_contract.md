@@ -33,13 +33,13 @@ UNSUPPORTED
 HARNESS_ERROR
 ```
 
-- `PASS` means no selected-token difference was observed within the explicit
-  comparison scope. It is never a whole-runtime or mathematical-equivalence
-  claim.
+- `PASS` requires equal selected tokens within the observed range. Real runs
+  on the same backend must also agree exactly on the ordered top five at each
+  step. A pass makes no whole-runtime or mathematical-equivalence claim.
 - `REGRESSION` requires a source-bound selected-token mismatch in core v1.
   Later localization failure does not erase that independently valid result.
-- `INCONCLUSIVE` means the requested supported workflow did not obtain enough
-  trusted evidence for a pass or regression decision.
+- `INCONCLUSIVE` covers insufficient evidence and a change in arithmetic
+  that leaves the selected tokens unchanged and needs human review.
 - `UNSUPPORTED` is a known capability boundary, not a regression.
 - `HARNESS_ERROR` is an input, execution, artifact, identity, integrity, or
   report-production failure that prevents a trustworthy comparison decision.
@@ -63,8 +63,9 @@ The common public options are `--out`, `--require-supported`,
 `--debug-retain`, `--stage-timeout-seconds`, and `--verbose`. Core defaults are
 batch size 1, one thread, eight generated tokens, and the current
 `lis_policy_modified_greedy_v1` selection policy. `demo` uses its seeded
-model-free fixture; `backend` and `runtime` obtain fixed direct-token input from
-the supported-model profile. There is no implicit prompt or tokenizer choice.
+model-free fixture. `backend` and `runtime` use the 32 direct token IDs from
+17 through 48 in ascending order, with context 128, from the packaged
+`plain_rope_llama_direct_token_v2` profile. There is no tokenizer choice.
 
 The normal customer surface does not accept a Pass number, forced prefix,
 runtime checkpoint step, target layer, intermediate artifact path,
@@ -111,6 +112,58 @@ Source authority must exist before `PASS` or `REGRESSION`. A valid Pass 1
 selected-token mismatch remains `REGRESSION` if Pass 2, Pass 3, or Pass 4 cannot
 complete localization. A later failure may replace that verdict only when it
 invalidates the comparison source, canonical report trust, or confidentiality.
+
+### Amendment 2026-12-30 — Exact top-five comparison
+
+For `backend` and `runtime`, LIS Verify requests private
+`--trace-json` decode traces, even when the backends differ. Each trace must
+be a mode-0600 regular file of at most 64 KiB. Its artifact-set ID and shared
+manifest fields, including all six fingerprints, must match its run report.
+Steps start at zero, are contiguous, and agree with the report's selected
+token count and IDs. Each step must have five distinct candidates and finite
+scores. The original execution stage binds its run report and any valid
+trace. When the trace is missing or invalid, the stage records only the
+validated run report. Pass 1 compares selected tokens from the run reports.
+
+- A selected-token mismatch remains `REGRESSION` (exit 4) and follows the
+  same localization rules regardless of trace validity.
+- With equal tokens, a missing, malformed, or inconsistent trace gives
+  `HARNESS_ERROR` (exit 2), even across different backends. The report
+  retains the equal-token result without a score decision.
+- In either case a warning names each affected run (reference or candidate)
+  and explains that a non-finite score can also invalidate a trace.
+
+For equal tokens and two valid traces, the original reports'
+`manifest.backend.name` values decide whether to compare scores. The
+`equal_token_score_policy` records `selected_tokens_equal` and one score
+decision.
+
+| Backend and observation | Reason code | Verdict |
+|---|---|---|
+| Same, all ordered pairs equal at every step | `top5_scores_equal` | `PASS` |
+| Same, any ordered pair differs | `top5_scores_differ` | `INCONCLUSIVE` (exit 3) |
+| Different, scores not compared | `scores_not_compared_different_backends` | `PASS` |
+
+Compare each ordered pair of candidate token ID and raw score exactly.
+LIS prints nine significant digits, which distinguish FP32 values. No
+tolerance applies. On a difference, a warning names the first zero-based
+generated step and `next_action` asks the reader to review the arithmetic
+change. Across backends, correct kernels can round differently. The report
+and summaries explicitly say that scores were not compared.
+
+Every real-run `PASS` requires exactly one valid score decision. Real-run
+`PASS` reports written before this amendment lack that decision and no
+longer validate. A failure after token comparison can record equal tokens
+without a score decision. Any decision present must agree with the verdict.
+
+Only the trace carries candidate IDs and score values. They must stay out of
+the report, summaries, terminal and ledger. LIS Verify deletes the original
+decode traces even with `--debug-retain`. The selected-token mismatch
+fields in section 5 retain their existing meaning. The report schema,
+version, field set, and stage sequence stay unchanged. This check leaves
+`numeric_confirmation` at `not_performed` and both confirmation fields null.
+It cannot establish equality of full logits, internal tensors, later steps
+or other inputs, or identify the first arithmetic divergence.
 
 ## 4. Exit and CI policy
 
@@ -389,6 +442,27 @@ The following block mirrors the corresponding fields in
   "report_top_level_fields": ["schema", "kind", "report_version", "attempt", "command", "verdict", "reason_codes", "policy_result", "identities", "token_comparison", "localization", "coverage", "numeric_confirmation", "evidence", "stages", "next_action", "warnings", "cleanup"],
   "identity_fields": ["source_sha256", "binary_sha256", "model_sha256", "config_sha256", "input_sha256", "runtime_sha256", "backend_sha256"],
   "evidence_nonclaims": ["tensor_equality", "numeric_divergence_confirmed", "first_divergence_confirmed", "whole_runtime_equivalence"],
+  "equal_token_score_policy": {
+    "amended": "2026-12-30",
+    "profile_id": "plain_rope_llama_direct_token_v2",
+    "prompt_token_count": 32,
+    "top_k": 5,
+    "comparison": "ordered_token_id_and_raw_score_exact",
+    "invalid_trace_verdicts": {"equal": "HARNESS_ERROR", "mismatch": "REGRESSION"},
+    "invalid_trace_preserves_localization": true,
+    "invalid_trace_warning": "The {role} run's decode trace is missing or invalid. A non-finite score can also invalidate the trace.",
+    "pass_requires_score_decision": true,
+    "failure_without_score_decision_allowed": true,
+    "debug_retain_decode_trace": false,
+    "reason_verdicts": {
+      "top5_scores_equal": "PASS",
+      "top5_scores_differ": "INCONCLUSIVE",
+      "scores_not_compared_different_backends": "PASS"
+    },
+    "different_backends_warning": "Scores were not compared because the runs used different backends.",
+    "numeric_confirmation": "not_performed",
+    "publish_candidates": false
+  },
   "bounds": {
     "max_report_bytes": 1048576,
     "max_summary_bytes": 65536,

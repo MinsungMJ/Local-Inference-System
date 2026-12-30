@@ -6,7 +6,7 @@
   ],
   "pass1": [
     {"status": "comparison_blocked_by_pass0", "action": "inherit", "target": "pass0_calibration"},
-    {"status": "token_equivalent_on_observed_range", "action": "stop", "target": "PASS"},
+    {"status": "token_equivalent_on_observed_range", "action": "stop", "target": "equal_token_score_policy"},
     {"status": "first_mismatch_found", "action": "continue", "target": "pass2_prefix_policy_reproduction"},
     {"status": "input_token_divergence", "action": "stop", "target": "HARNESS_ERROR"},
     {"status": "selected_token_array_missing", "action": "stop", "target": "HARNESS_ERROR"},

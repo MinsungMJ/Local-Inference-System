@@ -128,8 +128,13 @@ def validate_golden_report(
     }
     if any(stage_states[name] != "executed" for name in required_executed):
         raise CIGateError("golden PASS is missing a required executed stage")
-    if raw["token_comparison"]["status"] != "equal":
-        raise CIGateError("golden PASS lacks equal selected-token evidence")
+    tokens = raw["token_comparison"]
+    if (
+        tokens["status"] != "equal"
+        or tokens["reference_observed_count"] != runtime["generation_limit"]
+        or tokens["candidate_observed_count"] != runtime["generation_limit"]
+    ):
+        raise CIGateError("golden PASS lacks the full equal selected-token range")
 
 
 def _read_summary(path: Path) -> str:

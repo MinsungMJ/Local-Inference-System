@@ -2,7 +2,7 @@
 
 The other real-pipeline tests replace the LIS binary with a fake executor, so
 they cannot notice when the verifier and the C program disagree. These tests
-build LIS twice from private copies and check that the planted layer is named.
+build LIS from private copies and check the verdict and localization.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import unittest
 
+from lis_verify.model_profile import DIRECT_TOKEN_IDS
 from lis_verify.orchestrator import CommandRequest
 from lis_verify.product_contract import CustomerVerdict, StageState
 from lis_verify.real import run_real
@@ -31,7 +32,7 @@ DEFECT_ANCHOR = """\
 DEFECT = """\
         if (layer == {layer}U && position + 1U > {first_position}U) {{
             for (index = 0; index < cfg->hidden_size; ++index) {{
-                scratch->mlp_out[index] *= -8.0f;
+                scratch->mlp_out[index] *= {factor};
             }}
         }}
 """
@@ -41,7 +42,13 @@ BUILD_VARIABLES = {
 }
 
 
-def build_lis(tree: Path, *, defect_from_position: int | None = None) -> Path:
+def build_lis(
+    tree: Path,
+    *,
+    defect_from_position: int | None = None,
+    factor: str = "-8.0f",
+    cflags: str | None = None,
+) -> Path:
     """Build LIS in ``tree``, optionally with the defect, and return its path."""
     ignore = shutil.ignore_patterns("libs", "__pycache__")
     shutil.copytree(ROOT / "srcs", tree / "srcs", ignore=ignore)
@@ -55,7 +62,7 @@ def build_lis(tree: Path, *, defect_from_position: int | None = None) -> Path:
         if text.count(DEFECT_ANCHOR) != 1:
             raise AssertionError("llama.c changed: update DEFECT_ANCHOR")
         defect = DEFECT.format(
-            layer=DEFECT_LAYER, first_position=defect_from_position
+            layer=DEFECT_LAYER, first_position=defect_from_position, factor=factor
         )
         source.write_text(
             text.replace(DEFECT_ANCHOR, defect + DEFECT_ANCHOR), encoding="utf-8"
@@ -65,8 +72,11 @@ def build_lis(tree: Path, *, defect_from_position: int | None = None) -> Path:
         for key, value in os.environ.items()
         if key not in BUILD_VARIABLES and not key.startswith("GIT_")
     }
+    command = ["make", "-j", "3", "build"]
+    if cflags is not None:
+        command.append(f"CFLAGS={cflags}")
     result = subprocess.run(
-        ["make", "-j", "3", "build"],
+        command,
         cwd=tree,
         env={**environment, "PYTHONDONTWRITEBYTECODE": "1"},
         text=True,
@@ -91,10 +101,8 @@ class PlantedDefectTests(unittest.TestCase):
         cls.model = write_dense_llama(cls.root / "model", layers=LAYER_COUNT)
         cls.reference = build_lis(cls.root / "reference")
 
-    def compare(self, name: str, *, defect_from_position: int):
-        candidate = build_lis(
-            self.root / name, defect_from_position=defect_from_position
-        )
+    def compare(self, name: str, **build_options):
+        candidate = build_lis(self.root / name, **build_options)
         return run_real(
             CommandRequest(
                 mode="runtime",
@@ -105,9 +113,41 @@ class PlantedDefectTests(unittest.TestCase):
             )
         ).report
 
+    def test_small_defect_changes_scores_but_no_token(self) -> None:
+        report = self.compare("small", defect_from_position=0, factor="1.00001f")
+        raw = report.to_dict()
+
+        self.assertEqual(report.verdict, CustomerVerdict.INCONCLUSIVE)
+        self.assertEqual(report.exit_code, 3)
+        self.assertEqual(raw["token_comparison"]["status"], "equal")
+        self.assertIn("top5_scores_differ", raw["reason_codes"])
+        self.assertIn("generated step 0", " ".join(raw["warnings"]))
+        self.assertEqual(raw["numeric_confirmation"]["status"], "not_performed")
+
+    def test_defect_after_position_24_is_observed(self) -> None:
+        report = self.compare("late", defect_from_position=25)
+        self.assertEqual(report.verdict, CustomerVerdict.REGRESSION)
+
+    def test_nan_in_middle_layer_preserves_regression_and_layer(self) -> None:
+        report = self.compare("nan", defect_from_position=0, factor="NAN")
+        raw = report.to_dict()
+
+        self.assertEqual(report.verdict, CustomerVerdict.REGRESSION)
+        self.assertEqual(report.exit_code, 4)
+        self.assertEqual(raw["token_comparison"]["status"], "mismatch")
+        self.assertEqual(raw["localization"]["layer_suspect_interval"], "(4, 6]")
+        self.assertIn("candidate", " ".join(raw["warnings"]))
+
+    def test_unchanged_source_with_different_optimization_passes(self) -> None:
+        report = self.compare(
+            "optimized", cflags="-std=c11 -Wall -Wextra -Wpedantic -O3 -funroll-loops"
+        )
+        self.assertEqual(report.verdict, CustomerVerdict.PASS)
+        self.assertIn("top5_scores_equal", report.to_dict()["reason_codes"])
+
     def test_defect_during_decode_is_located(self) -> None:
-        # The prompt has one token, so position 3 is decode step 3.
-        report = self.compare("decode", defect_from_position=3)
+        # The last prompt position selects generated step zero.
+        report = self.compare("decode", defect_from_position=len(DIRECT_TOKEN_IDS) - 1 + 3)
         raw = report.to_dict()
 
         self.assertEqual(report.verdict, CustomerVerdict.REGRESSION)

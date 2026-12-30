@@ -13,6 +13,7 @@ from lis_verify.golden import (
     validate_manifest,
     verify_local_model,
 )
+from lis_verify.model_profile import load_model_profile
 from lis_verify.product_contract import canonical_json_bytes
 
 
@@ -36,7 +37,7 @@ def _write_fake_golden(root: Path):
         "rope_scaling": None,
         "tie_word_embeddings": True,
         "torch_dtype": "bfloat16",
-        "vocab_size": 3,
+        "vocab_size": 64,
     }
     config_data = canonical_json_bytes(config)
     model_data = b"bounded fake safetensors bytes"
@@ -54,7 +55,7 @@ class TestGoldenManifest(unittest.TestCase):
         manifest = load_manifest()
         self.assertEqual(
             manifest.identity_sha256,
-            "sha256:c9c8230064d6e3b5d80409a0e1b28d04525a183d218a0a70b4a111063e69d53a",
+            "sha256:ff6cfa37db471c66600e1913f25899607ff2103fed8c1f0fea80b9334fc5c064",
         )
         raw = manifest.materialize()
         self.assertEqual(raw["upstream"]["license"], "Apache-2.0")
@@ -64,6 +65,16 @@ class TestGoldenManifest(unittest.TestCase):
             {"config.json", "model.safetensors"},
         )
         self.assertTrue(raw["baseline_update"]["review_required"])
+
+    def test_golden_input_matches_the_runtime_profile(self):
+        profile = load_model_profile()
+        raw = load_manifest().materialize()
+        self.assertEqual(raw["input"]["profile_id"], profile.profile_id)
+        self.assertEqual(raw["input"]["token_ids"], list(profile.direct_token_ids))
+        self.assertEqual(raw["input"]["sha256"], profile.input_sha256)
+        raw["input"]["token_ids"].reverse()
+        with self.assertRaisesRegex(GoldenManifestError, "input identity"):
+            validate_manifest(raw)
 
     def test_unknown_field_mutable_url_and_bad_revision_fail(self):
         cases = []

@@ -129,6 +129,20 @@ not download models: they require a local merged `model.safetensors` directory
 matching the packaged plain-RoPE Llama profile. Runtime mode requires distinct
 reference and candidate binary identities.
 
+Both real modes use 32 fixed direct tokens and generate up to eight tokens.
+A full run computes 39 positions (0 through 38) instead of 8 because LIS
+never feeds the last generated token back into the model. The scalar backend
+takes several times longer on large models.
+
+A selected-token mismatch gives `REGRESSION` even if a decode trace is missing
+or invalid. With equal tokens, both traces must be valid or the verdict is
+`HARNESS_ERROR`. On the same backend, `PASS` also requires
+exact agreement on the ordered top-five candidate IDs and raw scores at every
+step. A difference gives `INCONCLUSIVE` (exit 3) and names the first affected
+step. Across backends, equal tokens give `PASS` and the report states that
+scores were not compared. A pass cannot establish equality of all logits,
+internal tensors, or behavior on other inputs.
+
 The public-model golden gate is a strict backend comparison over an explicitly
 prepared local copy of the pinned SmolLM2-135M material:
 

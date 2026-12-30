@@ -43,6 +43,13 @@ LIS behavior, install/provide artifacts, or skip an unsupported path.
 
 ## Numeric Policy
 
+For `lis-verify`, a selected-token difference gives `REGRESSION`. When tokens
+match, runs on the same backend must agree exactly on the ordered top-five
+candidate IDs and raw scores for `PASS`. A difference gives `INCONCLUSIVE`
+(exit 3) for review. Across backends, `PASS` covers the observed selected
+tokens only and the report says that scores were not compared. Neither
+result proves equivalence of full logits or internal tensors.
+
 Kernel-level comparisons use the active kernel suite's documented tolerance.
 The current initial kernel-verification implementation is the reference-vs-AVX
 suite:

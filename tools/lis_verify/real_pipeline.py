@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .artifact import serialize as serialize_pass0
+from .decode_trace import DecodeTrace
 from .forced_prefix import (
     forced_prefix_binding_bytes,
     validate_paired_forced_prefix_reproductions,
@@ -41,10 +42,14 @@ from .pass4_contract import Pass4Status
 from .pass4_parent import CanonicalPass3Artifact
 from .product_contract import (
     CANONICAL_STAGES,
+    EQUAL_TOKEN_SCORE_VERDICTS,
     EVIDENCE_NONCLAIMS,
+    INVALID_TRACE_WARNING,
+    SCORES_NOT_COMPARED_WARNING,
     CustomerVerdict,
     StageState,
     canonical_json_bytes,
+    score_difference_warning,
 )
 from .aggregation import policy_result_for
 from .real_execution import (
@@ -151,6 +156,15 @@ def _finish_executed(context: RunContext, result: Any, tier: str) -> str:
         evidence_tier=tier,
     )
     return identity
+
+
+def _finish_original(context: RunContext, capture: RunCapture) -> None:
+    evidence = {"run_report_sha256": capture.report.identity.run_report_sha256}
+    tier = "run_report"
+    if capture.decode_trace is not None:
+        evidence["decode_trace_sha256"] = capture.decode_trace.sha256
+        tier = "run_report_and_decode_trace"
+    _finish_executed(context, evidence, tier)
 
 
 def _finish_until_aggregation(
@@ -298,7 +312,7 @@ def _blocked_report(
     policy_reason: str,
     identities: dict[str, dict[str, str]],
     pass1: Pass1Result | None,
-    warning: str,
+    warnings: list[str],
 ) -> dict[str, Any]:
     _finish_until_aggregation(
         context,
@@ -330,7 +344,77 @@ def _blocked_report(
             "code": "repair_or_recapture_evidence",
             "summary": "Repair the reported evidence boundary and start a new verification attempt.",
         },
-        warnings=[warning],
+        warnings=warnings,
+    )
+
+
+def _equal_token_report(
+    context: RunContext,
+    identities: dict[str, dict[str, str]],
+    pass1: Pass1Result,
+    reference: DecodeTrace | None,
+    candidate: DecodeTrace | None,
+    *,
+    same_backend: bool,
+    trace_warnings: list[str],
+) -> dict[str, Any]:
+    _finish_until_aggregation(
+        context,
+        state=StageState.NOT_APPLICABLE,
+        reason="No selected-token mismatch was observed.",
+    )
+    if reference is None or candidate is None:
+        return _report(
+            context,
+            verdict=CustomerVerdict.HARNESS_ERROR,
+            reason_codes=["malformed_artifact"],
+            policy_reason="real_execution_integrity_failure",
+            identities=identities,
+            pass1=pass1,
+            coverage=_empty_coverage("selected_tokens"),
+            evidence_tier="selected_token_array_exact",
+            evidence_ceiling="equivalent_on_observed_selected_token_range",
+            next_action={
+                "code": "repair_or_recapture_evidence",
+                "summary": "Check the affected run for non-finite scores or trace output errors.",
+            },
+            warnings=trace_warnings,
+        )
+    warnings = []
+    next_action = None
+    ceiling = "equivalent_on_observed_selected_token_range"
+    if not same_backend:
+        reason = "scores_not_compared_different_backends"
+        warnings.append(SCORES_NOT_COMPARED_WARNING)
+    else:
+        step = reference.first_difference(candidate)
+        if step is None:
+            reason = "top5_scores_equal"
+            ceiling = "equivalent_on_observed_tokens_and_top5_scores"
+        else:
+            reason = "top5_scores_differ"
+            warnings.append(score_difference_warning(step))
+            next_action = {
+                "code": "review_arithmetic_change",
+                "summary": "Check whether the arithmetic change was intentional.",
+            }
+    return _report(
+        context,
+        verdict=EQUAL_TOKEN_SCORE_VERDICTS[reason],
+        reason_codes=["selected_tokens_equal", reason],
+        policy_reason=reason if next_action else "semantic_pass",
+        identities=identities,
+        pass1=pass1,
+        coverage=_empty_coverage(
+            "selected_tokens_and_top5_scores" if same_backend else "selected_tokens"
+        ),
+        evidence_tier=(
+            "selected_tokens_and_top5_scores_exact"
+            if same_backend else "selected_token_array_exact"
+        ),
+        evidence_ceiling=ceiling,
+        next_action=next_action,
+        warnings=warnings,
     )
 
 
@@ -571,6 +655,7 @@ def run_real_pipeline(
 
     identities = _unavailable_identities(context.request.mode)
     pass1: Pass1Result | None = None
+    trace_warnings: list[str] = []
     adapter: RealLISExecutor | None = None
     context.start_stage("preflight")
     try:
@@ -601,6 +686,7 @@ def run_real_pipeline(
         reference_original = adapter.run(
             setup.reference_binary,
             role="reference-original",
+            capture_scores=True,
             environment=setup.reference_environment,
             expected_backend=(
                 "reference"
@@ -608,16 +694,13 @@ def run_real_pipeline(
                 else None
             ),
         )
-        _finish_executed(
-            context,
-            {"run_report_sha256": reference_original.report.identity.run_report_sha256},
-            "run_report",
-        )
+        _finish_original(context, reference_original)
 
         context.start_stage("candidate_original_execution")
         candidate_original = adapter.run(
             setup.candidate_binary,
             role="candidate-original",
+            capture_scores=True,
             environment=setup.candidate_environment,
         )
         if (
@@ -625,11 +708,16 @@ def run_real_pipeline(
             and _backend_name(candidate_original.report) not in {"avx2", "avx512"}
         ):
             _require_optimized_backend(candidate_original.report)
-        _finish_executed(
-            context,
-            {"run_report_sha256": candidate_original.report.identity.run_report_sha256},
-            "run_report",
+        backends = (
+            _backend_name(reference_original.report),
+            _backend_name(candidate_original.report),
         )
+        _finish_original(context, candidate_original)
+        for role, capture in (
+            ("reference", reference_original), ("candidate", candidate_original)
+        ):
+            if capture.decode_trace is None:
+                trace_warnings.append(INVALID_TRACE_WARNING.format(role=role))
         identities = {
             "reference": role_identity(
                 setup.reference_binary,
@@ -661,7 +749,10 @@ def run_real_pipeline(
                 policy_reason="pass0_comparison_blocked",
                 identities=identities,
                 pass1=None,
-                warning="Pass 0 did not authorize selected-token comparison.",
+                warnings=[
+                    *trace_warnings,
+                    "Pass 0 did not authorize selected-token comparison.",
+                ],
             )
 
         context.start_stage("pass1_token_localization")
@@ -674,22 +765,14 @@ def run_real_pipeline(
             "selected_token_array_exact",
         )
         if pass1.status == Pass1Status.TOKEN_EQUIVALENT_ON_OBSERVED_RANGE:
-            _finish_until_aggregation(
+            return _equal_token_report(
                 context,
-                state=StageState.NOT_APPLICABLE,
-                reason="No selected-token mismatch was observed.",
-            )
-            return _report(
-                context,
-                verdict=CustomerVerdict.PASS,
-                reason_codes=["selected_tokens_equal"],
-                policy_reason="semantic_pass",
-                identities=identities,
-                pass1=pass1,
-                coverage=_empty_coverage("selected_tokens"),
-                evidence_tier="selected_token_array_exact",
-                evidence_ceiling="equivalent_on_observed_selected_token_range",
-                next_action=None,
+                identities,
+                pass1,
+                reference_original.decode_trace,
+                candidate_original.decode_trace,
+                same_backend=backends[0] == backends[1],
+                trace_warnings=trace_warnings,
             )
         if pass1.status != Pass1Status.FIRST_MISMATCH_FOUND:
             return _blocked_report(
@@ -700,7 +783,10 @@ def run_real_pipeline(
                 policy_reason="pass1_evidence_inconclusive",
                 identities=identities,
                 pass1=pass1,
-                warning="Selected-token evidence was insufficient for localization.",
+                warnings=[
+                    *trace_warnings,
+                    "Selected-token evidence was insufficient for localization.",
+                ],
             )
 
         context.start_stage("pass2_prefix_policy_reproduction")
@@ -726,13 +812,12 @@ def run_real_pipeline(
                 policy_reason="regression_retained_reproduction_incomplete",
                 identities=identities,
                 pass1=pass1,
-                warning="The selected-token regression was proven, but reproduction evidence was incomplete.",
+                warnings=[
+                    *trace_warnings,
+                    "The selected-token regression was proven, but reproduction evidence was incomplete.",
+                ],
             )
 
-        backends = (
-            _backend_name(reference_original.report),
-            _backend_name(candidate_original.report),
-        )
         if backends[0] != backends[1]:
             # Correct backends round differently, so their digests differ in
             # every layer and the first captured one would always be blamed.
@@ -762,6 +847,8 @@ def run_real_pipeline(
                     ),
                 },
                 warnings=[
+                    *trace_warnings,
+                    SCORES_NOT_COMPARED_WARNING,
                     "No layer was reported: the runs used the "
                     f"{backends[0]} and {backends[1]} backends, whose "
                     "intermediate bits differ even when both are correct."
@@ -794,7 +881,10 @@ def run_real_pipeline(
                 policy_reason="regression_retained_layer_localization_incomplete",
                 identities=identities,
                 pass1=pass1,
-                warning="The selected-token regression was proven, but no layer mismatch was localized in captured coverage.",
+                warnings=[
+                    *trace_warnings,
+                    "The selected-token regression was proven, but no layer mismatch was localized in captured coverage.",
+                ],
             )
         target_layer = discovery_pass3.earliest_observable_suspect_layer
         if target_layer is None:
@@ -880,7 +970,10 @@ def run_real_pipeline(
                 policy_reason="regression_retained_recapture_inconsistent",
                 identities=identities,
                 pass1=pass1,
-                warning="The selected-token regression was proven, but authoritative layer recapture drifted.",
+                warnings=[
+                    *trace_warnings,
+                    "The selected-token regression was proven, but authoritative layer recapture drifted.",
+                ],
             )
 
         context.start_stage("pass4_intra_layer_localization")
@@ -953,13 +1046,13 @@ def run_real_pipeline(
             Pass4Status.OBSERVABLE_INTRA_LAYER_MISMATCH_FOUND,
             Pass4Status.MISMATCH_BOUNDED_TO_INHERITED_CLOSING_BOUNDARY,
         }
-        warning = []
+        warnings = trace_warnings.copy()
         if pass4 is None:
-            warning.append(
+            warnings.append(
                 "The first generated token already differs, so the fault was located to a layer interval but not to an operation inside it."
             )
         elif pass4.status not in successful_pass4:
-            warning.append(
+            warnings.append(
                 "The selected-token regression was proven, but intra-layer localization remained incomplete."
             )
         return _report(
@@ -982,7 +1075,7 @@ def run_real_pipeline(
                     else "Inspect the reported bounded layer suspect interval."
                 ),
             },
-            warnings=warning,
+            warnings=warnings,
         )
     except Exception as raw_exc:
         exc = (
@@ -1037,5 +1130,5 @@ def run_real_pipeline(
             policy_reason=policy_reason,
             identities=identities,
             pass1=pass1,
-            warning=str(exc),
+            warnings=[*trace_warnings, str(exc)],
         )

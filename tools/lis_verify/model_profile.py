@@ -24,7 +24,9 @@ from .provenance import ProvenanceError, hash_regular_file
 
 SCHEMA = "lis.supported_model_profile/v1"
 KIND = "supported_model_profile"
-PROFILE_RESOURCE = "plain_rope_llama_v1.json"
+PROFILE_RESOURCE = "plain_rope_llama_v2.json"
+PROFILE_ID = "plain_rope_llama_direct_token_v2"
+DIRECT_TOKEN_IDS = tuple(range(17, 49))
 MAX_PROFILE_BYTES = 64 * 1024
 MAX_CONFIG_BYTES = 1024 * 1024
 MAX_DIRECT_TOKENS = 64
@@ -116,7 +118,7 @@ def validate_model_profile(raw: Any) -> None:
     )
     if value["schema"] != SCHEMA or value["kind"] != KIND:
         raise ModelProfileError("model profile identity is unsupported")
-    if value["profile_id"] != "plain_rope_llama_direct_token_v1":
+    if value["profile_id"] != PROFILE_ID:
         raise ModelProfileError("model profile ID is unsupported")
     if value["model_family"] != "llama3_decoder":
         raise ModelProfileError("model family is unsupported")
@@ -131,7 +133,7 @@ def validate_model_profile(raw: Any) -> None:
         or any(isinstance(token, bool) or not isinstance(token, int) or token < 0 for token in tokens)
     ):
         raise ModelProfileError("direct token IDs are invalid or out of bounds")
-    if tokens != [1]:
+    if tuple(tokens) != DIRECT_TOKEN_IDS:
         raise ModelProfileError("direct token identity is not frozen")
     for field, expected in (
         ("context_length", 128),
@@ -182,6 +184,15 @@ class ModelExecutionProfile:
     selection_policy: str
     selection_policy_sha256: str
     raw: dict[str, Any]
+
+    @property
+    def input_sha256(self) -> str:
+        value = {
+            "domain": "lis.verify.direct_token_input/v1",
+            "profile_id": self.profile_id,
+            "token_ids": list(self.direct_token_ids),
+        }
+        return "sha256:" + hashlib.sha256(canonical_json_bytes(value)).hexdigest()
 
 
 def load_model_profile(reader: ProfileReader | None = None) -> ModelExecutionProfile:

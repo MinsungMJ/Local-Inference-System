@@ -66,7 +66,7 @@ class ModelProfileTestCase(unittest.TestCase):
             "num_attention_heads": 1,
             "num_key_value_heads": 1,
             "head_dim": 2,
-            "vocab_size": 3,
+            "vocab_size": 64,
             "rope_theta": 10000.0,
             "rope_scaling": None,
             "torch_dtype": "float32",
@@ -79,15 +79,18 @@ class ModelProfileTestCase(unittest.TestCase):
         self.temp.cleanup()
 
     def test_packaged_profile_is_frozen_and_canonical(self):
-        self.assertEqual(self.profile.direct_token_ids, (1,))
+        self.assertEqual(self.profile.profile_id, "plain_rope_llama_direct_token_v2")
+        self.assertEqual(self.profile.direct_token_ids, tuple(range(17, 49)))
         self.assertEqual(self.profile.context_length, 128)
+        self.assertEqual(self.profile.batch_size, 1)
+        self.assertEqual(self.profile.thread_count, 1)
         self.assertEqual(self.profile.generation_limit, 8)
         self.assertTrue(self.profile.identity_sha256.startswith("sha256:"))
 
     def test_resolve_model_binds_merged_model_and_config(self):
         resolved = resolve_model(self.model_dir, self.profile)
         self.assertEqual(resolved.layer_count, 2)
-        self.assertEqual(resolved.vocab_size, 3)
+        self.assertEqual(resolved.vocab_size, 64)
         self.assertTrue(resolved.model_sha256.startswith("sha256:"))
         self.assertTrue(resolved.config_sha256.startswith("sha256:"))
 
@@ -96,6 +99,10 @@ class ModelProfileTestCase(unittest.TestCase):
         missing.pop("direct_token_ids")
         with self.assertRaises(ModelProfileError):
             validate_model_profile(missing)
+        changed = copy.deepcopy(self.profile.raw)
+        changed["direct_token_ids"].reverse()
+        with self.assertRaisesRegex(ModelProfileError, "not frozen"):
+            validate_model_profile(changed)
         extra = copy.deepcopy(self.profile.raw)
         extra["prompt"] = "private"
         with self.assertRaises(ModelProfileError):

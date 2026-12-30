@@ -102,6 +102,8 @@ class TestMarkdownFixtureParity(unittest.TestCase):
         index = json.loads(match.group(1))
         fixture = json.loads(CONTRACT.read_text())
         self.assertGreater(len(index), 0)
+        self.assertIn("equal_token_score_policy", index)
+        self.assertIn("### Amendment 2026-12-30", markdown)
         for key, value in index.items():
             self.assertIn(key, fixture)
             self.assertEqual(value, fixture[key], key)

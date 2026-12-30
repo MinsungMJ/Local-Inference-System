@@ -30,16 +30,21 @@ Required material is exactly:
 
 The configuration is `LlamaForCausalLM`, model type `llama`, uniform BF16,
 plain RoPE, one merged safetensors file, tied embeddings, and an 8192-token
-maximum context. The gate uses direct token ID `[1]`, context 128, batch one,
-eight generated tokens, and one runtime thread. No tokenizer download or chat
-template is involved.
+maximum context. The gate uses `plain_rope_llama_direct_token_v2`, with 32
+direct token IDs from 17 through 48 in ascending order, context 128, batch one,
+eight generated tokens, and one runtime thread. The input identity is
+`sha256:6163b90b5e861450e190a5a800ec0dd9b394c64436bbbf9bda33cd0edefccfaf`.
+No tokenizer download or chat template is involved. A full run now computes
+39 positions (0 through 38) instead of 8. LIS feeds only the first seven
+generated tokens back into the model. The scalar backend takes several times
+longer on large models.
 
 The model-readiness run validated this material against LIS revision
 `b9a779221ea3f3696e17b27f29e3b5c3c050215c`, version `0.2.0a1`, and production
 source identity
 `sha256:7d6ac0be7753ffd91839269d3ec7b755782a39cb0e227955d8db4e7d2cfa0006`.
 The packaged manifest identity is
-`sha256:c9c8230064d6e3b5d80409a0e1b28d04525a183d218a0a70b4a111063e69d53a`.
+`sha256:ff6cfa37db471c66600e1913f25899607ff2103fed8c1f0fea80b9334fc5c064`.
 
 ## Explicit local preparation
 
@@ -80,9 +85,13 @@ manifest requires the candidate to resolve to AVX2. If the host lacks that path,
 the canonical semantic verdict remains `UNSUPPORTED`, while strict policy exits
 6. Identical reference and candidate backend identities can never pass.
 
-`PASS` means the two paths selected the same eight token IDs in this bounded
-case. It is not tensor equality, whole-runtime equivalence, numeric
-confirmation, or proof of all model behavior.
+`PASS` means both paths selected the same eight token IDs for this input.
+Both decode traces must be valid. The report explicitly states that scores
+were not compared because the backends differ. A pass cannot establish equal
+scores, tensor equality, numeric confirmation, or whole-runtime equivalence.
+For a `runtime` comparison on the same backend, a pass also requires exact
+agreement on all five candidate IDs and raw scores in order at every step.
+With equal selected tokens, any such difference gives `INCONCLUSIVE` (exit 3).
 
 ## CI evidence and limits
 

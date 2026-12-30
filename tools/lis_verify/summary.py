@@ -74,8 +74,7 @@ def render_terminal(report: VerificationReport) -> str:
             f"Next: {_display(raw['next_action']['code'])} — "
             f"{_display(raw['next_action']['summary'])}"
         )
-    if raw["warnings"]:
-        lines.append(f"Warnings: {len(raw['warnings'])}")
+    lines.extend(f"Warning: {_display(warning)}" for warning in raw["warnings"])
     text = "\n".join(lines) + "\n"
     if len(text.encode("utf-8")) > MAX_SUMMARY_BYTES:
         raise ValueError("terminal summary exceeds its total byte bound")

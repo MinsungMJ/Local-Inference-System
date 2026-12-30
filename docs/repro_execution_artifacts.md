@@ -252,7 +252,9 @@ LIS supports a bounded `decode_trace` artifact emitted via `--trace-json PATH`:
 
 - The schema string is `lis.execution_artifact/v1`, the same as `run_report`.
 - The kind is `decode_trace`.
-- The artifact contains the same `manifest` object as a `run_report` (binary, model, config, input, runtime, and backend identity through bounded fingerprints).
+- The manifest shares the run report's binary, model, config, input, runtime,
+  and backend fingerprints. The decode trace omits the runtime fields
+  `layer_checkpoints_enabled`, `layer_checkpoint_step`, and `perf_per_token_enabled`.
 - The artifact carries a `decode_trace` array instead of a `report` object.
 
 ### Decode-Trace Entries
@@ -284,6 +286,11 @@ The decode-trace artifact follows the same boundedness policy as `run_report`:
 - Full-vocab rankings, raw logits arrays, and activation dumps are not included.
 - Timestamps and wall-clock times are not included.
 - The top-k list is capped at 5 entries (`LIS_TRACE_TOPK_SIZE`); this is not user-configurable. Fewer than 5 entries may appear when the vocabulary is smaller or fewer candidates are available.
+
+`lis-verify` requires all five entries in both original real runs and validates
+each private trace against its run report. When selected tokens and backends
+match, it compares the ordered IDs and raw scores exactly. The trace values
+stay private. See the [product contract](lis_verify_contract.md#3-aggregation-contract).
 
 ### Fail-Closed Behavior
 

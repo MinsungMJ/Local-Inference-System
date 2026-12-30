@@ -118,15 +118,6 @@ def _default_reader(name: str) -> bytes:
         raise GoldenManifestError("packaged golden manifest is unavailable") from exc
 
 
-def _input_identity(profile_id: str, token_ids: list[int]) -> str:
-    value = {
-        "domain": "lis.verify.direct_token_input/v1",
-        "profile_id": profile_id,
-        "token_ids": token_ids,
-    }
-    return "sha256:" + hashlib.sha256(canonical_json_bytes(value)).hexdigest()
-
-
 def validate_manifest(raw: Any) -> None:
     value = _exact_dict(
         raw,
@@ -218,12 +209,14 @@ def validate_manifest(raw: Any) -> None:
     input_spec = _exact_dict(
         value["input"], {"mode", "profile_id", "sha256", "token_ids"}, "input"
     )
-    if input_spec != {
+    profile = load_model_profile()
+    expected_input = {
         "mode": "direct_token_ids",
-        "profile_id": "plain_rope_llama_direct_token_v1",
-        "sha256": _input_identity("plain_rope_llama_direct_token_v1", [1]),
-        "token_ids": [1],
-    }:
+        "profile_id": profile.profile_id,
+        "sha256": profile.input_sha256,
+        "token_ids": list(profile.direct_token_ids),
+    }
+    if canonical_json_bytes(input_spec) != canonical_json_bytes(expected_input):
         raise GoldenManifestError("golden input identity is unsupported")
 
     runtime = _exact_dict(

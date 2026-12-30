@@ -215,6 +215,27 @@
     "prompt_token_array_missing": "INCONCLUSIVE",
     "prompt_token_identity_unverified": "INCONCLUSIVE"
   },
+  "equal_token_score_policy": {
+    "amended": "2026-12-30",
+    "profile_id": "plain_rope_llama_direct_token_v2",
+    "prompt_token_count": 32,
+    "top_k": 5,
+    "comparison": "ordered_token_id_and_raw_score_exact",
+    "invalid_trace_verdicts": {"equal": "HARNESS_ERROR", "mismatch": "REGRESSION"},
+    "invalid_trace_preserves_localization": true,
+    "invalid_trace_warning": "The {role} run's decode trace is missing or invalid. A non-finite score can also invalidate the trace.",
+    "pass_requires_score_decision": true,
+    "failure_without_score_decision_allowed": true,
+    "debug_retain_decode_trace": false,
+    "reason_verdicts": {
+      "top5_scores_equal": "PASS",
+      "top5_scores_differ": "INCONCLUSIVE",
+      "scores_not_compared_different_backends": "PASS"
+    },
+    "different_backends_warning": "Scores were not compared because the runs used different backends.",
+    "numeric_confirmation": "not_performed",
+    "publish_candidates": false
+  },
   "pass3_role_transitions": {
     "pass3a_discovery": "bounded_recapture",
     "pass3b_authoritative_localization": "pass4_intra_layer_localization"

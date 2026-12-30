@@ -56,8 +56,12 @@ M2 registers the production `demo` runner. M3 registers the production
 reference fallback an optimized-path pass. `runtime` requires two distinct
 explicit binary identities and preserves each role across reproduction.
 
-Both real modes use the packaged `plain_rope_llama_direct_token_v1` profile:
-direct token ID `[1]`, context 128, batch 1, generation limit 8, and one thread.
+Both real modes use the packaged `plain_rope_llama_direct_token_v2` profile.
+It supplies 32 direct token IDs from 17 through 48 in ascending order, context
+128, batch 1, a generation limit of 8, and one thread. A full run now computes
+39 positions (0 through 38) instead of 8. LIS feeds only the first seven
+generated tokens back into the model. On large models the scalar backend
+takes several times longer. The prompt alone reaches positions beyond 24.
 The local model must be a merged `model.safetensors` plain-RoPE Llama directory.
 The generic profile remains distinct from the M4 public-model revision
 manifest in `lis_verify.golden_models`.
@@ -67,6 +71,32 @@ manifest with schema `lis.build_provenance/v1`. Its canonical source-tree and
 binary SHA-256 values are verified before inference. A missing sidecar yields
 `INCONCLUSIVE`; a stale, tampered, malformed, or symlinked sidecar fails as an
 integrity error. Neither path invents source authority.
+
+## Reading a result
+
+Each original run writes a private decode trace alongside its run report.
+LIS Verify checks both traces against their reports, including the run identity,
+the selected token at every step and the number of steps. It removes the
+decode traces even with `--debug-retain`.
+
+- Different selected tokens give `REGRESSION` and start localization even
+  when a decode trace is missing or invalid.
+- With equal tokens, a missing or invalid trace gives `HARNESS_ERROR` on
+  any backend. A warning names each affected run and explains that a
+  non-finite score can invalidate the trace.
+- With equal tokens, valid traces and the same backend, LIS Verify compares the five
+  candidates at every generated step in the order LIS recorded them. Each
+  candidate ID and raw score must match exactly for `PASS`. A difference
+  gives `INCONCLUSIVE` (exit 3). The warning names the first affected step,
+  starting at zero. Check whether the arithmetic change was intentional.
+- With equal tokens, valid traces and different backends, the verdict is `PASS` and the
+  report states that scores were not compared. Correct backends can round
+  differently. This rule also applies to `runtime` with a scalar build and
+  an AVX2 build. The backend names come from the original run reports.
+
+A pass covers only this input and the observed steps. It cannot establish
+equality of all logits, hidden states, or other model behavior. The score
+check provides no numeric confirmation or first-divergence location.
 
 ## Implemented components
 
@@ -113,9 +143,10 @@ request validation
   -> verification_report.json publication
 ```
 
-An equal real pair stops after Pass 1 and records Pass 2–4 as
-`not_applicable`. A mismatch runs an independent paired reproduction. For a
-non-empty prefix, the C producer recomputes the applied count/digest and binds
+When selected tokens match, the workflow stops after Pass 1 even if scores
+differ. It records Pass 2–4 as `not_applicable`. A token mismatch starts an
+independent paired reproduction. For a non-empty prefix, the C producer
+recomputes the applied count and digest and binds
 the run to Pass 0, the role-specific original report, Pass 1, and localization.
 Only verified reproduction by two runs on the same backend can enter Pass 3A. A
 discovered layer then triggers one fresh bounded recapture generation before
@@ -134,6 +165,8 @@ residue.
 
 - No network access, telemetry, or model download.
 - No raw prompt/generated text or raw tensor values in the canonical report.
+  Score values and top-five candidate IDs stay out of the report, summaries,
+  terminal and ledger.
 - No silent retry or attempt reuse.
 - Timeout blocks dependent stages and never implies health.
 - Unknown cleanup state is not reported as zero residue.

@@ -7,14 +7,17 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from lis_verify import real_pipeline
 from lis_verify.execution import ExecutionResult
 from lis_verify.orchestrator import AcceptanceManifest, CommandRequest
 from lis_verify.product_contract import CustomerVerdict, StageState
 from lis_verify.real import run_real
-from lis_verify.real_execution import RealExecutionError
+from lis_verify.real_execution import MAX_DECODE_TRACE_BYTES, RealExecutionError
 from lis_verify.real_pipeline import _validate_acceptance_candidate
 from lis_verify.provenance import sidecar_path
+from lis_verify.report_artifact import load_report
 from tools.tests.real_execution_test_support import (
     SeededMismatchExecutor,
     write_dense_llama,
@@ -113,18 +116,257 @@ class StepZeroMismatchExecutor(SeededMismatchExecutor):
     def run(self, argv, **kwargs):
         if "--forced-prefix-binding-json" in argv:
             self.forced_binding_calls += 1
+        return super().run(argv, **kwargs)
+
+    @staticmethod
+    def _selected_tokens(candidate, forced):
+        return [1 if candidate else 0, 1, 2, 0, 1, 2, 0, 1]
+
+
+class EditedTraceExecutor(SeededMismatchExecutor):
+    def __init__(self, edit, backend, *, role="candidate"):
+        super().__init__(candidate_backend=backend)
+        self.edit = edit
+        self.role = role
+        self.traces = []
+
+    def run(self, argv, **kwargs):
         result = super().run(argv, **kwargs)
-        report_path = Path(argv[argv.index("--report-json") + 1])
-        raw = json.loads(report_path.read_text(encoding="utf-8"))
-        candidate = "candidate" in Path(argv[0]).name
-        selected = [1 if candidate else 0, 1, 2, 0, 1, 2, 0, 1]
-        raw["report"]["selected_token_ids"] = selected
-        raw["report"]["selected_token_count"] = len(selected)
-        report_path.write_text(
-            json.dumps(raw, separators=(",", ":"), sort_keys=True),
-            encoding="utf-8",
-        )
+        if "--trace-json" in argv:
+            path = Path(self._option(argv, "--trace-json"))
+            if self.role in Path(argv[0]).name:
+                self.edit(path)
+            self.traces.append(path)
         return result
+
+
+class EqualTokensExecutor(EditedTraceExecutor):
+    @staticmethod
+    def _selected_tokens(candidate, forced):
+        return [0, 1, 0, 2, 0, 1, 2, 0]
+
+
+class TestScoreComparison(unittest.TestCase):
+    def compare(
+        self, edit, *, backend="reference", role="candidate",
+        mismatch=False, debug_retain=False,
+    ):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        executor = EditedTraceExecutor if mismatch else EqualTokensExecutor
+        fake = executor(edit, backend, role=role)
+        result = run_real(
+            CommandRequest(
+                mode="runtime",
+                model=write_tiny_llama(root / "model", layers=12 if mismatch else 1),
+                reference_bin=write_fake_binary(root / "reference-lis", "reference"),
+                candidate_bin=write_fake_binary(root / "candidate-lis", "candidate"),
+                output_root=root / "verify",
+                debug_retain=debug_retain,
+            ),
+            executor=fake,
+        )
+        self.assertEqual(len(fake.traces), 2)
+        self.assertEqual(load_report(result.report_path), result.report)
+        runtime = result.report_path.parent / "runtime"
+        if debug_retain:
+            self.assertTrue(runtime.is_dir())
+            self.assertTrue(result.report.cleanup.retained_debug)
+            for trace in fake.traces:
+                self.assertFalse(trace.exists())
+        else:
+            self.assertFalse(runtime.exists())
+        return result
+
+    def test_debug_retention_removes_both_decode_traces(self):
+        result = self.compare(self.change_scores, debug_retain=True)
+        self.assertEqual(result.report.verdict, CustomerVerdict.INCONCLUSIVE)
+
+    def test_pass1_recording_error_still_publishes_equal_tokens(self):
+        finish = real_pipeline._finish_executed
+
+        def fail_pass1(context, result, tier):
+            if context.state_machine.active_stage == "pass1_token_localization":
+                raise OSError("cannot record Pass 1")
+            return finish(context, result, tier)
+
+        with patch.object(real_pipeline, "_finish_executed", fail_pass1):
+            result = self.compare(lambda path: None)
+        self.assertEqual(result.report.verdict, CustomerVerdict.HARNESS_ERROR)
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(result.report.stages[4].state, StageState.FAILED)
+        raw = result.report.to_dict()
+        self.assertEqual(raw["token_comparison"]["status"], "equal")
+        self.assertEqual(raw["reason_codes"], ["malformed_artifact"])
+
+    def test_bad_trace_preserves_mismatch_and_localization(self):
+        for role, edit in (
+            ("reference", lambda path: path.unlink()),
+            ("candidate", lambda path: path.write_bytes(b"{")),
+        ):
+            with self.subTest(role=role):
+                result = self.compare(edit, role=role, mismatch=True)
+                self.assertEqual(result.report.verdict, CustomerVerdict.REGRESSION)
+                self.assertEqual(result.exit_code, 4)
+                raw = result.report.to_dict()
+                self.assertIn(role, " ".join(raw["warnings"]))
+                self.assertEqual(
+                    raw["token_comparison"]["first_mismatch"]["generated_token_step"], 2
+                )
+                self.assertEqual(raw["localization"]["layer_suspect_interval"], "(0, 4]")
+                self.assertEqual(
+                    raw["localization"]["intra_layer_suspect_interval"],
+                    "(rope_key_output, attention_scores]",
+                )
+
+    def test_missing_reference_trace_with_equal_tokens_names_the_run(self):
+        result = self.compare(lambda path: path.unlink(), role="reference")
+        self.assertEqual(result.report.verdict, CustomerVerdict.HARNESS_ERROR)
+        self.assertEqual(result.exit_code, 2)
+        raw = result.report.to_dict()
+        self.assertEqual(raw["token_comparison"]["status"], "equal")
+        warning = " ".join(raw["warnings"])
+        self.assertIn("reference", warning)
+        self.assertIn("non-finite score", warning)
+
+    def test_missing_malformed_or_unsafe_trace_fails_closed(self):
+        def symlink(path):
+            target = path.rename(path.with_suffix(".original"))
+            path.symlink_to(target)
+
+        def fifo(path):
+            path.unlink()
+            os.mkfifo(path, 0o600)
+
+        def directory(path):
+            path.unlink()
+            path.mkdir()
+
+        for name, edit in (
+            ("missing", lambda path: path.unlink()),
+            ("malformed", lambda path: path.write_bytes(b"{")),
+            ("public", lambda path: path.chmod(0o644)),
+            ("symlink", symlink),
+            ("FIFO", fifo),
+            ("directory", directory),
+            ("oversized", lambda path: path.write_bytes(
+                path.read_bytes().ljust(MAX_DECODE_TRACE_BYTES + 1)
+            )),
+            ("duplicate key", lambda path: path.write_bytes(
+                b'{"schema":"lis.execution_artifact/v1",' + path.read_bytes()[1:]
+            )),
+        ):
+            with self.subTest(name=name):
+                result = self.compare(edit)
+                self.assertEqual(result.report.verdict, CustomerVerdict.HARNESS_ERROR)
+                self.assertEqual(result.exit_code, 2)
+                raw = result.report.to_dict()
+                self.assertEqual(raw["token_comparison"]["status"], "equal")
+                self.assertEqual(result.report.stages[2].evidence_tier, "run_report")
+                self.assertEqual(result.report.stages[4].state, StageState.EXECUTED)
+                self.assertIn("candidate", " ".join(raw["warnings"]))
+                self.assertIn("non-finite score", " ".join(raw["warnings"]))
+
+    def test_invalid_trace_cannot_pass_even_across_backends(self):
+        for name, change in (
+            ("another run", lambda t, s: t.update(artifact_set_id="aset1:" + "1" * 32)),
+            ("wrong binary", lambda t, s: t["manifest"]["binary"]["fingerprint"].update(
+                hex="0" * 16
+            )),
+            ("wrong kind", lambda t, s: t.update(kind="layer_trace")),
+            ("short trace", lambda t, s: t["decode_trace"].pop()),
+            ("wrong step", lambda t, s: s.update(step=3)),
+            ("wrong token", lambda t, s: s.update(selected_token_id=2)),
+            ("unexpected stop", lambda t, s: s.update(stop_reason="decode_limit")),
+            ("missing field", lambda t, s: s.pop("decision_class")),
+            ("missing candidate", lambda t, s: s["topk"].pop()),
+            ("duplicate candidate", lambda t, s: s["topk"][-1].update(token_id=53)),
+            ("boolean ID", lambda t, s: s["topk"][-1].update(token_id=True)),
+            ("boolean score", lambda t, s: s["topk"][-1].update(raw_score=True)),
+            ("NaN", lambda t, s: s["topk"][-1].update(raw_score=float("nan"))),
+            ("infinite", lambda t, s: s["topk"][-1].update(adjusted_score=float("inf"))),
+            ("overflow", lambda t, s: s.update(decision_margin="overflow")),
+        ):
+            def edit(path):
+                trace = json.loads(path.read_bytes())
+                change(trace, trace["decode_trace"][0])
+                path.write_text(json.dumps(trace).replace('"overflow"', "1e999"))
+
+            with self.subTest(name=name):
+                result = self.compare(edit, backend="avx2")
+                self.assertEqual(result.report.verdict, CustomerVerdict.HARNESS_ERROR)
+                self.assertEqual(result.exit_code, 2)
+                self.assertIn("decode trace", " ".join(result.report.to_dict()["warnings"]))
+                self.assertIn("candidate", result.terminal_summary)
+                self.assertIn("non-finite score", result.terminal_summary)
+
+    @staticmethod
+    def change_scores(path):
+        trace = json.loads(path.read_bytes())
+        trace["decode_trace"][6]["topk"][4]["raw_score"] = 1.00000012
+        trace["decode_trace"][7]["topk"][4]["token_id"] = 62
+        path.write_text(json.dumps(trace))
+
+    def test_changed_adjusted_score_alone_does_not_change_the_verdict(self):
+        def edit(path):
+            trace = json.loads(path.read_bytes())
+            trace["decode_trace"][4]["topk"][-1]["adjusted_score"] = 0.75
+            path.write_text(json.dumps(trace))
+
+        result = self.compare(edit)
+        self.assertEqual(result.report.verdict, CustomerVerdict.PASS)
+        self.assertIn("top5_scores_equal", result.report.to_dict()["reason_codes"])
+
+    def test_first_score_change_is_exact_and_private(self):
+        result = self.compare(self.change_scores)
+        raw = result.report.to_dict()
+        self.assertEqual(result.report.verdict, CustomerVerdict.INCONCLUSIVE)
+        self.assertEqual(result.exit_code, 3)
+        self.assertEqual(raw["token_comparison"]["status"], "equal")
+        self.assertIn("top5_scores_differ", raw["reason_codes"])
+        self.assertEqual(raw["next_action"]["code"], "review_arithmetic_change")
+        self.assertEqual(raw["numeric_confirmation"]["status"], "not_performed")
+        self.assertTrue(all(
+            stage.state == StageState.NOT_APPLICABLE for stage in result.report.stages[5:10]
+        ))
+        outputs = [
+            result.terminal_summary,
+            result.summary_path.read_text(),
+            result.report_path.read_text(),
+        ]
+        for output in outputs:
+            self.assertIn("generated step 6", output)
+        outputs.append((result.report_path.parent / "attempt.jsonl").read_text())
+        for output in outputs:
+            self.assertNotRegex(output, r"1\.00000012|\b62\b|raw_score|topk|token_id")
+
+    def test_last_step_candidate_order_matters_even_with_equal_raw_scores(self):
+        def edit(path):
+            trace = json.loads(path.read_bytes())
+            entries = trace["decode_trace"][-1]["topk"]
+            entries[-2]["token_id"], entries[-1]["token_id"] = (
+                entries[-1]["token_id"], entries[-2]["token_id"]
+            )
+            path.write_text(json.dumps(trace))
+
+        result = self.compare(edit)
+        self.assertEqual(result.report.verdict, CustomerVerdict.INCONCLUSIVE)
+        self.assertIn("generated step 7", result.terminal_summary)
+
+    def test_runtime_equal_tokens_across_backends_explicitly_skips_scores(self):
+        result = self.compare(self.change_scores, backend="avx2")
+        self.assertEqual(result.report.verdict, CustomerVerdict.PASS)
+        self.assertEqual(result.exit_code, 0)
+        raw = result.report.to_dict()
+        self.assertIn("scores_not_compared_different_backends", raw["reason_codes"])
+        self.assertEqual(raw["coverage"]["scope"], "selected_tokens")
+        for text in (
+            result.terminal_summary,
+            result.summary_path.read_text(),
+            " ".join(raw["warnings"]),
+        ):
+            self.assertIn("Scores were not compared", text)
 
 
 def built_binary_available() -> bool:
@@ -169,6 +411,7 @@ class TestRealAdapter(unittest.TestCase):
             self.assertNotIn(os.fsencode(model), raw)
             if result.report.verdict == CustomerVerdict.PASS:
                 self.assertEqual(result.report.to_dict()["token_comparison"]["status"], "equal")
+                self.assertIn("Scores were not compared", result.terminal_summary)
                 self.assertTrue(
                     all(
                         stage.state == StageState.NOT_APPLICABLE
